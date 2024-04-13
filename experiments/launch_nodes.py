@@ -67,6 +67,12 @@ def launch_robot_server(args: Args):
             from gello.robots.panda import PandaRobot
 
             robot = PandaRobot(robot_ip=args.robot_ip)
+        elif args.robot == "panda_deoxys":
+            from gello.robots.panda_deoxys import PandaRobot
+
+            robot = PandaRobot("JOINT_IMPEDANCE")
+            # print(f"Starting panda (deoxys) robot")
+            # return
         elif args.robot == "bimanual_ur":
             from gello.robots.ur import URRobot
 
