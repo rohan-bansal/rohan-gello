@@ -1,5 +1,6 @@
 # keep in alphabetical order
 dm_control
+h5py
 Pillow
 pygame
 pyspacemouse

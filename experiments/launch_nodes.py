@@ -69,10 +69,16 @@ def launch_robot_server(args: Args):
             robot = PandaRobot(robot_ip=args.robot_ip)
         elif args.robot == "panda_deoxys":
             from gello.robots.panda_deoxys import PandaRobot
-
-            robot = PandaRobot("JOINT_IMPEDANCE")
-            # print(f"Starting panda (deoxys) robot")
-            # return
+            
+            # robot = PandaRobot("JOINT_IMPEDANCE")
+            # robot = PandaRobot("OSC_POSE")
+            robot = PandaRobot("OSC_POSE", gripper_type="robotiq")
+        elif args.robot == "bimanual_panda_deoxys":
+            from gello.robots.panda_deoxys import PandaRobot
+            
+            _robot_l = PandaRobot("OSC_POSE", gripper_type="robotiq", robot_cfg_file="charmander.yml") # our left
+            _robot_r = PandaRobot("OSC_POSE", gripper_type="franka", robot_cfg_file="charmander2.yml") # our right
+            robot = BimanualRobot(_robot_l, _robot_r)
         elif args.robot == "bimanual_ur":
             from gello.robots.ur import URRobot
 

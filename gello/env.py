@@ -53,9 +53,9 @@ class RobotEnv:
             self._robot.num_dofs()
         ), f"input:{len(joints)}, robot:{self._robot.num_dofs()}"
         assert self._robot.num_dofs() == len(joints)
-        self._robot.command_joint_state(joints)
+        action = self._robot.command_joint_state(joints)
         self._rate.sleep()
-        return self.get_obs()
+        return self.get_obs(), action
 
     def get_obs(self) -> Dict[str, Any]:
         """Get observation from the environment.
@@ -66,16 +66,23 @@ class RobotEnv:
         observations = {}
         for name, camera in self._camera_dict.items():
             image, depth = camera.read()
-            observations[f"{name}_rgb"] = image
+            observations[f"{name}_image"] = image
             observations[f"{name}_depth"] = depth
+            # print(f"obtained {name} image of shape", image.shape, f"and {name} depth of shape", depth.shape)
 
         robot_obs = self._robot.get_observations()
         assert "joint_positions" in robot_obs
-        assert "joint_velocities" in robot_obs
-        assert "ee_pos_quat" in robot_obs
+        # assert "joint_velocities" in robot_obs
+        # assert "ee_pos_quat" in robot_obs
         observations["joint_positions"] = robot_obs["joint_positions"]
-        observations["joint_velocities"] = robot_obs["joint_velocities"]
-        observations["ee_pos_quat"] = robot_obs["ee_pos_quat"]
+        if "joint_velocities" in robot_obs:
+            observations["joint_velocities"] = robot_obs["joint_velocities"]
+        if "ee_pos_quat" in robot_obs:
+            observations["ee_pos_quat"] = robot_obs["ee_pos_quat"]
+        if "eef_pos" in robot_obs:
+            observations["ee_pos"] = robot_obs["eef_pos"]
+        if "eef_quat" in robot_obs:
+            observations["ee_quat"] = robot_obs["eef_quat"]
         observations["gripper_position"] = robot_obs["gripper_position"]
         return observations
 

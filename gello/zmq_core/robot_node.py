@@ -48,6 +48,8 @@ class ZMQServerRobot:
                     result = self._robot.command_joint_state(**args)
                 elif method == "get_observations":
                     result = self._robot.get_observations()
+                elif method == "_get_eef_pose_from_jointpos_as_tuple":
+                    result = self._robot._get_eef_pose_from_jointpos_as_tuple(**args)
                 else:
                     result = {"error": "Invalid method"}
                     print(result)
@@ -106,6 +108,21 @@ class ZMQClientRobot(Robot):
         request = {
             "method": "command_joint_state",
             "args": {"joint_state": joint_state},
+        }
+        send_message = pickle.dumps(request)
+        self._socket.send(send_message)
+        result = pickle.loads(self._socket.recv())
+        return result
+
+    def _get_eef_pose_from_jointpos_as_tuple(self, joint_positions):
+        """Get the number of joints in the robot.
+
+        Returns:
+            int: The number of joints in the robot.
+        """
+        request = {
+            "method": "_get_eef_pose_from_jointpos_as_tuple",
+            "args": {"joint_positions": joint_positions},
         }
         send_message = pickle.dumps(request)
         self._socket.send(send_message)

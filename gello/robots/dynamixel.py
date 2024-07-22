@@ -122,7 +122,9 @@ class DynamixelRobot(Robot):
         return pos
 
     def command_joint_state(self, joint_state: np.ndarray) -> None:
-        self._driver.set_joints((joint_state + self._joint_offsets).tolist())
+        # self._driver.set_joints((joint_state + self._joint_offsets).tolist())
+        joint_state[-1] = self._driver.get_joints()[-1] # not commanding gripper dxl
+        self._driver.set_joints(((joint_state + self._joint_offsets) * self._joint_signs).tolist())
 
     def set_torque_mode(self, mode: bool):
         if mode == self._torque_on:

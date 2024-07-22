@@ -10,7 +10,8 @@ from serial.serialutil import SerialException
 
 # from pymodbus.client.sync import ModbusSerialClient
 # from .robotiq_modbus_rtu import comModbusRtu
-import comModBusRtu 
+# import comModBusRtu 
+from gello.pymodbus_robotiq import comModBusRtu 
 
 from math import ceil
 
@@ -43,6 +44,9 @@ class Robotiq2FingerGripper:
         self.initialize_communication_variables()
 
         self.message = []
+
+        self.activate_gripper()
+        self.sendCommand()
 
     def _update_cmd(self):
 
@@ -140,7 +144,7 @@ class Robotiq2FingerGripper:
         """
         self.rACT = 1
         self.rGTO = 1
-        self.rPR = int(np.clip((3.0 - 230.0) / (self.stroke * pos) + 230.0, 0, 255))
+        self.rPR = int(np.clip(( -255.0) / (self.stroke * pos) + 255.0, 0, 255))
         self.rSP = int(np.clip(255.0 / (0.1 - 0.013) * vel - 0.013, 0, 255))
         self.rFR = int(np.clip(255.0 / (self._max_force) * force, 0, 255))
         self._update_cmd()
@@ -149,9 +153,9 @@ class Robotiq2FingerGripper:
         if command < 0: #fully open
             pos = 1
         elif command >= 0: # fully closed
-            pos = 100
+            pos = 10000
         vel = 0.085 # max speed
-        force = 75 # 75% force
+        force = 40 # 75% force # TODO(VS) might wanna reduce this; 75 destroyed the coffee pod
         self.goto(pos, vel, force)
         self.sendCommand()
 
@@ -181,6 +185,11 @@ class Robotiq2FingerGripper:
     def get_pos(self):
         po = float(self.gPO)
         return np.clip(self.stroke / (3.0 - 230.0) * (po - 230.0), 0, self.stroke)
+    
+    def get_gripper_act(self):
+        assert self.getStatus()
+        pos = self.get_pos()
+        return 1 - (pos / self.stroke)
 
     def get_req_pos(self):
         pr = float(self.gPR)
@@ -197,15 +206,15 @@ if __name__ == "__main__":
     if not gripper.getStatus():
         raise Exception("Failed to contact gripper")
     
-    # print("Activating gripper...")
-    # gripper.activate_emergency_release()
-    # gripper.sendCommand()
-    # time.sleep(1)
-    # gripper.deactivate_emergency_release()
-    # gripper.sendCommand()
-    # time.sleep(1)
-    # gripper.activate_gripper()
-    # gripper.sendCommand()
+    print("Activating gripper...")
+    gripper.activate_emergency_release()
+    gripper.sendCommand()
+    time.sleep(1)
+    gripper.deactivate_emergency_release()
+    gripper.sendCommand()
+    time.sleep(1)
+    gripper.activate_gripper()
+    gripper.sendCommand()
     # if (
     #     gripper.is_ready()
     #     and gripper.sendCommand()

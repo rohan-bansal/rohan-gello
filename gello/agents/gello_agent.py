@@ -75,7 +75,7 @@ PORT_CONFIG_MAP: Dict[str, DynamixelRobotConfig] = {
         joint_signs=(1, -1, 1, 1, 1, -1, 1),
         gripper_config=(8, 195, 152),
     ),
-    # panda RL2
+    # panda RL2 left (ours)
     "/dev/serial/by-id/usb-FTDI_USB__-__Serial_Converter_FT8ISNDP-if00-port0": DynamixelRobotConfig(
         joint_ids=(1, 2, 3, 4, 5, 6, 7),
         joint_offsets=(
@@ -87,6 +87,13 @@ PORT_CONFIG_MAP: Dict[str, DynamixelRobotConfig] = {
             2 * np.pi / 2,
             3 * np.pi / 2,
         ),
+        joint_signs=(1, -1, 1, 1, 1, -1, 1),
+        gripper_config=(8, 201.2453125, 159.4453125),
+    ),
+    # panda RL2 right (ours)
+    "/dev/serial/by-id/usb-FTDI_USB__-__Serial_Converter_FT8J0SM3-if00-port0": DynamixelRobotConfig(
+        joint_ids=(1, 2, 3, 4, 5, 6, 7),
+        joint_offsets=(2*np.pi/2, 2*np.pi/2, 2*np.pi/2, 3*np.pi/2, 4*np.pi/2, 3*np.pi/2, 2*np.pi/2),
         joint_signs=(1, -1, 1, 1, 1, -1, 1),
         gripper_config=(8, 201.2453125, 159.4453125),
     ),
@@ -152,3 +159,9 @@ class GelloAgent(Agent):
         else:
             self._robot.set_torque_mode(False)
             return dyna_joints
+
+    def step(self, joint_positions):
+        self._robot.command_joint_state(joint_positions)
+    
+    def set_torque_mode(self, mode: bool):
+        self._robot.set_torque_mode(mode)
