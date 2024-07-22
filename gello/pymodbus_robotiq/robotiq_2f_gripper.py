@@ -27,7 +27,7 @@ FORCE_INDEX = 12
 
 
 class Robotiq2FingerGripper:
-    def __init__(self, device_id=0, stroke=0.085, comport="/dev/ttyUSB2", baud=115200):
+    def __init__(self, device_id=0, stroke=0.085, comport="/dev/ttyUSB0", baud=115200):
 
         self.client = comModBusRtu.communication()
 
@@ -205,26 +205,16 @@ if __name__ == "__main__":
         raise Exception(f"Unable to init gripper")
     if not gripper.getStatus():
         raise Exception("Failed to contact gripper")
-    
-    print("Activating gripper...")
-    gripper.activate_emergency_release()
-    gripper.sendCommand()
-    time.sleep(1)
-    gripper.deactivate_emergency_release()
-    gripper.sendCommand()
-    time.sleep(1)
-    gripper.activate_gripper()
-    gripper.sendCommand()
-    # if (
-    #     gripper.is_ready()
-    #     and gripper.sendCommand()
-    #     and gripper.getStatus()
-    # ):
-    #     print("Activated.")
-    # else:
-    #     raise Exception(f"Unable to activate!")
-    # gripper.activate_gripper()
-    # gripper.sendCommand()
+
+    if (
+        gripper.is_ready()
+        and gripper.sendCommand()
+        and gripper.getStatus()
+    ):
+        print("Activated.")
+    else:
+        raise Exception(f"Unable to activate!")
+
     time.sleep(2)
     while True:
         # vel = 0.085

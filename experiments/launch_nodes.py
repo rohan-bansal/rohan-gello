@@ -73,6 +73,12 @@ def launch_robot_server(args: Args):
             # robot = PandaRobot("JOINT_IMPEDANCE")
             # robot = PandaRobot("OSC_POSE")
             robot = PandaRobot("OSC_POSE", gripper_type="robotiq")
+        elif args.robot == "panda_deoxys_simple":
+            from gello.robots.panda_deoxys_simple import PandaRobot
+
+            # robot = PandaRobot("JOINT_IMPEDANCE")
+            # robot = PandaRobot("OSC_POSE")
+            robot = PandaRobot("OSC_POSE", gripper_type="robotiq")
         elif args.robot == "bimanual_panda_deoxys":
             from gello.robots.panda_deoxys import PandaRobot
             
