@@ -85,6 +85,9 @@ class RealSenseCamera(CameraDriver):
 
         return image, depth
 
+    def get_type(self):
+        return "RealSense"
+
 
 def _debug_read(camera, save_datastream=False):
     import cv2
@@ -118,6 +121,6 @@ if __name__ == "__main__":
     device_ids = get_device_ids()
     print(f"Found {len(device_ids)} devices")
     print(device_ids)
-    rs = RealSenseCamera(flip=False, device_id=device_ids[3])
+    rs = RealSenseCamera(flip=False, device_id=device_ids[0])
     im, depth = rs.read()
     _debug_read(rs, save_datastream=True)

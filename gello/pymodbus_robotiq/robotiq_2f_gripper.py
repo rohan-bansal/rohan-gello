@@ -45,8 +45,16 @@ class Robotiq2FingerGripper:
 
         self.message = []
 
+        print("Activating gripper...")
+        self.activate_emergency_release()
+        self.sendCommand()
+        time.sleep(0.5)
+        self.deactivate_emergency_release()
+        self.sendCommand()
+        time.sleep(0.5)
         self.activate_gripper()
         self.sendCommand()
+
 
     def _update_cmd(self):
 
@@ -206,14 +214,20 @@ if __name__ == "__main__":
     if not gripper.getStatus():
         raise Exception("Failed to contact gripper")
 
-    if (
-        gripper.is_ready()
-        and gripper.sendCommand()
-        and gripper.getStatus()
-    ):
-        print("Activated.")
-    else:
-        raise Exception(f"Unable to activate!")
+
+
+
+    status = gripper.getStatus()
+    fault = gripper.get_fault_status()
+
+    # if (
+    #     gripper.is_ready()
+    #     and gripper.sendCommand()
+    #     and gripper.getStatus()
+    # ):
+    #     print("Activated.")
+    # else:
+    #     raise Exception(f"Unable to activate!")
 
     time.sleep(2)
     while True:

@@ -172,7 +172,7 @@ def merge_chunks_and_create_dest_grp(src_grp, dst_grp):
 
     for obs in obs_key_to_merged_obs:
         merged_obs = np.concatenate(obs_key_to_merged_obs[obs], axis=0)
-        if "image" in obs:
+        if "image" in obs or "rgb" in obs:
             merged_obs = resize_rgb_images(merged_obs, RESIZE_SHAPE)
         dst_grp.create_dataset(f"obs/{obs}", data=np.array(merged_obs))
 
@@ -194,7 +194,7 @@ def merge_chunks_and_create_dest_grp(src_grp, dst_grp):
     # Add joint position obs without gripper obs
 
     joint_positions = dst_grp['obs/joint_positions'][:]
-    dst_grp.create_dataset("obs/joint_position", data=np.array(np.copy(joint_positions[:, :-1])))
+    dst_grp.create_dataset("obs/joint_position", data=np.array(np.copy(joint_positions[:])))
 
     return dst_grp
 

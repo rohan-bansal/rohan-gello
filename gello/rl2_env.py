@@ -65,9 +65,20 @@ class RobotEnv:
         """
         observations = {}
         for name, camera in self._camera_dict.items():
-            image, depth = camera.read()
-            observations[f"{name}_rgb"] = image
-            observations[f"{name}_depth"] = depth
+            if camera.get_type() == "RealSense":
+                image, depth = camera.read()
+                observations[f"{name}_rgb"] = image
+                observations[f"{name}_depth"] = depth
+            elif camera.get_type() == "Zed":
+                data = camera.read()
+                observations[f"{name}_rgb_left"] = data["left_image"]
+                # Arbitrarily pick left stereo cam image as the "image" obs for the camera
+                observations[f"{name}_image"] = data["left_image"]
+                observations[f"{name}_rgb_right"] = data["right_image"]
+                observations[f"{name}_depth_left"] = data["left_depth"]
+                observations[f"{name}_depth_right"] = data["right_depth"]
+            else:
+                raise Exception("Incorrect camera type set. Check camera!")
 
         robot_obs = self._robot.get_observations()
         assert "joint_positions" in robot_obs
@@ -78,6 +89,10 @@ class RobotEnv:
         # observations["ee_pos_quat"] = robot_obs["ee_pos_quat"]
         observations["gripper_position"] = robot_obs["gripper_position"]
         return observations
+    def close(self):
+        # TODO add other cleanup things as needed
+        for _, camera in self._camera_dict.items():
+            camera.close()
 
 
 def main() -> None:

@@ -65,11 +65,15 @@ class Quest_Agent():
         # Define reference frames and transforms
 
 
-        # Golden Controller offset for Franka
+        # Golden Controller offset for Franka in RL2
         controller_offset = np.array([[0, -1, 0],
                                       [1, 0, 0],
                                       [0, 0, 1]])
 
+        # Golden Controller offset for Franka in kitchen
+        controller_offset = np.array([[1, 0, 0],
+                                      [0, 0, 1],
+                                      [0, 1, 0]])
 
 
         self.controller_offset = quaternion.from_rotation_matrix(controller_offset)
@@ -142,10 +146,14 @@ class Quest_Agent():
             controllers = self.oculus_reader.get_controller_inputs()
 
             while not controllers:  # busy wait for the headset to wake up
-                time.sleep(0.1)
+                time.sleep(0.001)
                 controllers = self.oculus_reader.get_controller_inputs()
 
             for controller in controllers:
+                # TODO: for now, we ignore the left controller, however this needs to be changed in the future,
+                # TODO: for example, for bimanual teleop
+                if controller == "LeftController":
+                    continue
                 controller_state = controllers[controller]
                 if controller_state["IsTracked"] == 1:
                     # Trigger
@@ -162,6 +170,14 @@ class Quest_Agent():
                         self.grip_pressed = True
                     else:
                         self.grip_pressed = False
+
+                    save_demo = False
+                    if controller_state["PrimaryButton"]:
+                        save_demo = True
+
+                    delete_demo = False
+                    if controller_state["SecondaryButton"]:
+                        delete_demo = True
 
                     if self.trigger_pressed:
                         pos = controller_state["Position"]
@@ -204,12 +220,17 @@ class Quest_Agent():
                         else:
                             gripper_act = [-1]
 
-
+                        self.engaged = True
                         controller_state = dict(target_pose=target_pose, target_pos=target_pos,
-                                                 target_ori=target_ori, dpos=dpos, gripper_act=gripper_act)
+                                                 target_ori=target_ori, dpos=dpos, gripper_act=gripper_act,
+                                                engaged = self.engaged, save_demo=save_demo, delete_demo=delete_demo)
                         self.prev_controller_state = controller_state
                         return controller_state
                     else:
+                        self.engaged = False
+                        self.prev_controller_state['engaged'] = self.engaged
+                        self.prev_controller_state['save_demo'] = save_demo
+                        self.prev_controller_state['delete_demo'] = delete_demo
                         return self.prev_controller_state
 
 

@@ -6,7 +6,7 @@ import pathlib
 from collections import namedtuple
 
 import numpy as np
-import pybullet as p
+# import pybullet as p
 
 
 from gello.robots.robot import Robot
@@ -17,7 +17,7 @@ from deoxys.utils import YamlConfig, transform_utils
 from deoxys import config_root
 from deoxys.experimental.motion_utils import joint_interpolation_traj
 
-FILE_PATH = pathlib.Path(__file__).parent.absolute()
+# FILE_PATH = pathlib.Path(__file__).parent.absolute()
 
 MAX_OPEN = 0.09
 
@@ -268,7 +268,7 @@ class PandaRobot(Robot):
         current_rot = current_pose[:3, :3]
 
         eef_pos = np.array(current_pos)
-        eef_quat = np.array(transform_utils.mat2quat(current_rot))
+        eef_quat = np.array(transform_utils.mat2quat(current_rot))[:, None]
         gripper_pos = np.array([joints[-1]])
         return {
             "joint_positions": joints[:-1],

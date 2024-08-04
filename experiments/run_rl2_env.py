@@ -5,6 +5,8 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional, Tuple
+import math
+from copy import deepcopy
 
 import numpy as np
 import h5py
@@ -18,7 +20,8 @@ from gello.rl2_env import RobotEnv
 from gello.robots.robot import PrintRobot
 from gello.robots.panda_deoxys_simple import PandaRobot
 from gello.zmq_core.robot_node import ZMQClientRobot
-
+from gello.cameras.zed_camera import ZedCamera
+import pyzed.sl as sl
 
 
 def print_color(*args, color=None, attrs=(), **kwargs):
@@ -37,6 +40,9 @@ class Args:
     robot_port: int = 6001
     wrist_camera_port: int = 5000
     base_camera_port: int = 5001
+    shoulderview_right_sn: int = 18482824
+    shoulderview_left_sn: int = 14620168
+    camera_type: str = "zed" # can be 'zed' or 'zmq'
     hostname: str = "127.0.0.1"
     robot_type: str = None  # only needed for quest agent or spacemouse agent
     hz: int = 100
@@ -49,7 +55,8 @@ class Args:
     save_hdf5: bool = True
     # data_dir: str = "/home/mbronars/Documents/legibility"
     # data_dir: str = "/media/robot/0e230ee7-e486-472e-8972-20b4e9e4cf0f/bc_data/legibility/gello/demos/make_dinner_2/" # provide save dir here, keep it as bc_data/rmv2, but pass in args.task for new tasks
-    data_dir: str = "/home/aloha/nadun/Demos/test" # provide save dir here
+    data_dir: str = "/home/aloha/nadun/Demos/experiment_1" # provide save dir here
+    data_dir: str = "/home/aloha/nadun/Demos/test"  # provide save dir here
     task: str = None
     bimanual: bool = False
     verbose: bool = False
@@ -81,18 +88,32 @@ def main(args):
 
     if args.mock:
         robot_client = PrintRobot(8, dont_print=True)
-        camera_clients = {}
+        # camera_clients = {}
+        cam_dict = {}
     else:
+        ### Starting the cameras
+        cameras = sl.Camera.get_device_list()
+        cam_list = []
+        cam_dict = {}
+
+        # TODO make the setting of the camera dict cleaner
+        for cam in cameras:
+            if cam.serial_number == args.shoulderview_left_sn:
+                cam_dict["shoulderview_left"] = ZedCamera(cam)
+            elif cam.serial_number == args.shoulderview_right_sn:
+                cam_dict["shoulderview_right"] = ZedCamera(cam)
         camera_clients = {
             # you can optionally add camera nodes here for imitation learning purposes
             # "wrist": ZMQClientCamera(port=args.wrist_camera_port, host=args.hostname),
             # "base": ZMQClientCamera(port=args.base_camera_port, host=args.hostname),
+
         }
         # robot_client = ZMQClientRobot(port=args.robot_port, host=args.hostname)
         robot_client = PandaRobot("OSC_POSE", gripper_type="robotiq")
-    env = RobotEnv(robot_client, control_rate_hz=args.hz, camera_dict=camera_clients)
+    env = RobotEnv(robot_client, control_rate_hz=args.hz, camera_dict=cam_dict)
 
     task_description = input("Enter description of the task: ")
+    # task_description = "Test"
 
     # create metadata for saving #TODO maybe move this somewhere else for better setting of the metadata
     ENV_ARGS = {
@@ -101,7 +122,9 @@ def main(args):
         'lang': task_description,
         "env_kwargs": {
             'camera_names_to_sizes':
-                {},
+                {'shoulderview_left': (128, 128), 'shoulderview_right': (128, 128)},
+            'camera_type': args.camera_type,
+            'camera_name_to_sn': {"shoulderview_left": args.shoulderview_left_sn, "shoulderview_right": args.shoulderview_right_sn},
             'general_cfg_file': None,
             'control_freq': 20,
             'controller_type': 'OSC_POSE',
@@ -162,17 +185,20 @@ def main(args):
     print("Going to start position")
     robot_client.reset()
     obs = env.get_obs()
-    joints = obs["joint_positions"]
 
     if args.save_pkl or args.save_hdf5:  # args.use_save_interface:
-        from gello.data_utils.keyboard_interface import KBReset
-        # Pressing "s" starts recording, "q" stops recording
+        # from gello.data_utils.keyboard_interface import KBReset
+        # # Pressing "s" starts recording, "q" stops recording
+        #
+        # kb_interface = KBReset()
 
-        kb_interface = KBReset()
+        from gello.data_utils.demo_collection_screen import Screen
+
+        screen = Screen()
 
         if args.save_hdf5:
             transition_count = 0
-            flush_freq = 50
+            flush_freq = 100
             obs_buffer = []
             # act_buffer = []
             act_delta_buffer = []
@@ -184,8 +210,19 @@ def main(args):
     start_time = time.time()
     curr_time = time.time()
 
+    # state can be [idle, start, recording, stop, delete]
+    state = "idle"
+
+
+    # Create a data collector
+    if args.save_hdf5:
+        from gello.data_utils.data_collector import DataCollector
+        data_collector = DataCollector(data_save_dir)
+
     try:
         obs = env.get_obs()
+        freqs = []
+
         while True:
             num = time.time() - start_time
             message = f"\rTime passed: {round(num, 2)}          "
@@ -200,75 +237,146 @@ def main(args):
             if controller_state is None:
                 continue
             action = controller_state['target_pose'] + controller_state['gripper_act']
+
+
+            if controller_state['engaged'] and state == "idle":
+                state = "start"
+            elif state == "start":
+                state = "recording"
+                screen.update_state(state)
+                data_collector.start_episode(ENV_ARGS)
+            elif state == "recording" and controller_state['save_demo']:
+                state = "stop"
+                screen.update_state(state)
+            elif state == "recording" and controller_state['delete_demo']:
+                state = "delete"
+                screen.update_state(state)
+
             # action = agent.act(obs)
-            dt = datetime.datetime.now()
+            # dt = datetime.datetime.now()
 
             if args.save_hdf5:
-                state = kb_interface.update()
-                # START
-                if state == "start":
+                # state = kb_interface.update()
 
-                    dt_time = datetime.datetime.now()
-                    save_path = os.path.join(data_save_dir,
-                                             dt_time.strftime("%m%d_%H%M%S") + ".hdf5"
-                                             )
+                if state == "idle":  # busy wait
+                    screen.update_state(state)
+                    time.sleep(0.001)
 
-                    f = h5py.File(save_path, "w")
-                    f_grp = f.create_group("data")
+                # START RECORDING
+                elif state == "start":
 
-                    ep_data_grp = f_grp.create_group("demo_0")
-                    ep_data_grp.attrs["env_args"] = json.dumps(ENV_ARGS)
-
-                    print(f"Saving to {save_path}")
+                    # dt_time = datetime.datetime.now()
+                    # save_path = os.path.join(data_save_dir,
+                    #                          dt_time.strftime("%m%d_%H%M%S") + ".hdf5"
+                    #                          )
+                    #
+                    # f = h5py.File(save_path, "w")
+                    # f_grp = f.create_group("data")
+                    #
+                    # ep_data_grp = f_grp.create_group("demo_0")
+                    # ep_data_grp.attrs["env_args"] = json.dumps(ENV_ARGS)
+                    #
+                    # print(f"Saving to {save_path}")
                     obs = env.get_obs()
                     # action = agent.act(obs)
                     controller_state = agent.get_controller_state()
                     action = controller_state['target_pose'] + controller_state['gripper_act']
-                    obs_buffer = [obs]
+                    # obs_buffer = [obs]
+                    data = {}
+                    data['obs'] = deepcopy(obs)
                     obs, (act_delta, act_abs) = env.step(action)
-                    act_delta_buffer.append(act_delta)  ##
-                    act_abs_buffer.append(act_abs)
-                    # act_buffer = [_convert_action_for_saving(action, args.robot_controller, env)] #### TODO
+                    data['act_delta'] = act_delta
+                    data['act_abs'] = act_abs
+                    data_collector.collect(data)
+                    # act_delta_buffer.append(act_delta)  ##
+                    # act_abs_buffer.append(act_abs)
+
                 # RECORD TRAJECTORY
-                elif state == "save":
-                    print("gp0:", env._robot.get_observations()["gripper_position"])
-                    transition_count += 1
-                    assert save_path is not None, "something went wrong"
+                elif state == "recording":
+                    data = {}
+                    data['obs'] = deepcopy(obs)
+                    obs, (act_delta, act_abs) = env.step(action)
+                    data['act_delta'] = act_delta
+                    data['act_abs'] = act_abs
+                    data_collector.collect(data)
+
+                    ### OLD METHOD BELOW
+                    # transition_count += 1
+                    # assert save_path is not None, "something went wrong"
                     # save_frame(save_path, dt, obs, action)
-                    if transition_count % flush_freq == 0:
-                        # import pdb; pdb.set_trace()
-                        _flush_buffer_to_disk(ep_data_grp, obs_buffer, act_delta_buffer, act_abs_buffer,
-                                              transition_count, flush_freq)
-                        # resetting buffers
-                        obs_buffer = []
-                        # act_buffer = []
-                        act_delta_buffer = []
-                        act_abs_buffer = []
-                    else:
-                        obs_buffer.append(obs)
-                        obs, (act_delta, act_abs) = env.step(action)
-                        act_delta_buffer.append(act_delta)  ##
-                        act_abs_buffer.append(act_abs)
-                # SABOTAGE MODE
-                elif state == "sabotage":
-                    # Follow teleop but do not store to buffer.
-                    obs, _ = env.step(action)
+                    # if transition_count % flush_freq == 0:
+                    #     start = time.time()
+                    #     # import pdb; pdb.set_trace()
+                    #     print("flushing buffer to disk ")
+                    #     _flush_buffer_to_disk(ep_data_grp, obs_buffer, act_delta_buffer, act_abs_buffer,
+                    #                           transition_count, flush_freq)
+                    #     # resetting buffers
+                    #     obs_buffer = []
+                    #     # act_buffer = []
+                    #     act_delta_buffer = []
+                    #     act_abs_buffer = []
+                    #
+                    #     obs_buffer.append(obs)
+                    #     obs, (act_delta, act_abs) = env.step(action)
+                    #     act_delta_buffer.append(act_delta)  ##
+                    #     act_abs_buffer.append(act_abs)
+                    #     print(f"Time take: {time.time() - start}")
+                    # else:
+                    #     obs_buffer.append(obs)
+                    #     obs, (act_delta, act_abs) = env.step(action)
+                    #     act_delta_buffer.append(act_delta)  ##
+                    #     act_abs_buffer.append(act_abs)
+
+
+
+
                 # STOP RECORDING
-                elif state == "normal":
-                    if len(obs_buffer) > 0:
-                        _flush_buffer_to_disk(ep_data_grp, obs_buffer, act_delta_buffer, act_abs_buffer,
-                                              transition_count, flush_freq)
-                        # resetting buffers
-                        obs_buffer = []
-                        act_delta_buffer = []
-                        act_abs_buffer = []
+                elif state == "stop":
 
-                        # Resetting robot
-                        env.robot().reset()
-                        agent.reset_internal_state()
+                    # if len(obs_buffer) > 0:
+                    #     _flush_buffer_to_disk(ep_data_grp, obs_buffer, act_delta_buffer, act_abs_buffer,
+                    #                           transition_count, flush_freq)
+                    #     # resetting buffers
+                    #     obs_buffer = []
+                    #     act_delta_buffer = []
+                    #     act_abs_buffer = []
 
-                    save_path = None
-                    transition_count = 0  # start new demo
+
+                    # Resetting robot
+                    data_collector.end_episode(success=True)
+                    env.robot().reset()
+                    agent.reset_internal_state()
+
+
+                    # save_path = None
+                    # transition_count = 0  # start new demo
+                    state = "idle"
+
+                    # print freq for episode
+                    min_f = min(freqs)
+                    max_f = max(freqs)
+                    avg_f = sum(freqs) / len(freqs)
+
+                    print(f"Episode average frequency: {avg_f} . Max: {max_f}. Min: {min_f}")
+                    freqs = []
+
+
+                # DELETE DEMO
+                elif state == "delete":
+
+                    # obs_buffer = []
+                    # act_delta_buffer = []
+                    # act_abs_buffer = []
+                    data_collector.end_episode(success=False)
+                    env.robot().reset()
+                    agent.reset_internal_state()
+                    # print(f"Deleting demo at {save_path}")
+                    # if os.path.exists(save_path):
+                    #     os.remove(save_path)
+                    #
+                    # save_path = None
+                    # transition_count = 0
+                    state = "idle"
 
                 else:
                     raise ValueError(f"Invalid state {state}")
@@ -276,48 +384,18 @@ def main(args):
             else:
                 # Just step action without saving
                 obs = env.step(action)
-
-            print(1 / (time.time() - curr_time), "Hz")
-            curr_time = time.time()
+            if state != "idle":
+                freq = 1 / (time.time() - curr_time)
+                freqs.append(freq)
+                # print(freq, "Hz")
+                curr_time = time.time()
 
 
     except KeyboardInterrupt as e:
         print("Caught Ctrl+C,  save loop")
+        env.close()
         # agent.set_torque_mode(False)
 
-    # save_path = None
-    # start_time = time.time()
-    # while True:
-    #     num = time.time() - start_time
-    #     message = f"\rTime passed: {round(num, 2)}          "
-    #     print_color(
-    #         message,
-    #         color="white",
-    #         attrs=("bold",),
-    #         end="",
-    #         flush=True,
-    #     )
-    #     action = agent.act(obs)
-    #     dt = datetime.datetime.now()
-    #     if args.use_save_interface:
-    #         state = kb_interface.update()
-    #         if state == "start":
-    #             dt_time = datetime.datetime.now()
-    #             save_path = (
-    #                 Path(args.data_dir).expanduser()
-    #                 / args.agent
-    #                 / dt_time.strftime("%m%d_%H%M%S")
-    #             )
-    #             save_path.mkdir(parents=True, exist_ok=True)
-    #             print(f"Saving to {save_path}")
-    #         elif state == "save":
-    #             assert save_path is not None, "something went wrong"
-    #             save_frame(save_path, dt, obs, action)
-    #         elif state == "normal":
-    #             save_path = None
-    #         else:
-    #             raise ValueError(f"Invalid state {state}")
-    #     obs = env.step(action)
 
 
 if __name__ == "__main__":
