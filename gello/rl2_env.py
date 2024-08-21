@@ -1,5 +1,6 @@
 import time
 from typing import Any, Dict, Optional
+from copy import deepcopy
 
 import numpy as np
 
@@ -24,10 +25,12 @@ class RobotEnv:
         robot: Robot,
         control_rate_hz: float = 100.0,
         camera_dict: Optional[Dict[str, CameraDriver]] = None,
+        save_depth_obs = False
     ) -> None:
         self._robot = robot
         self._rate = Rate(control_rate_hz)
         self._camera_dict = {} if camera_dict is None else camera_dict
+        self._save_depth_obs = save_depth_obs
 
     def robot(self) -> Robot:
         """Get the robot object.
@@ -68,15 +71,19 @@ class RobotEnv:
             if camera.get_type() == "RealSense":
                 image, depth = camera.read()
                 observations[f"{name}_rgb"] = image
-                observations[f"{name}_depth"] = depth
+                observations[f"{name}_image"] = image
+                if self._save_depth_obs:
+                    observations[f"{name}_depth"] = depth
             elif camera.get_type() == "Zed":
                 data = camera.read()
                 observations[f"{name}_rgb_left"] = data["left_image"]
                 # Arbitrarily pick left stereo cam image as the "image" obs for the camera
                 observations[f"{name}_image"] = data["left_image"]
                 observations[f"{name}_rgb_right"] = data["right_image"]
-                observations[f"{name}_depth_left"] = data["left_depth"]
-                observations[f"{name}_depth_right"] = data["right_depth"]
+
+                if self._save_depth_obs:
+                    observations[f"{name}_depth_left"] = data["left_depth"]
+                    observations[f"{name}_depth_right"] = data["right_depth"]
             else:
                 raise Exception("Incorrect camera type set. Check camera!")
 
@@ -88,6 +95,16 @@ class RobotEnv:
         # observations["joint_velocities"] = robot_obs["joint_velocities"]
         # observations["ee_pos_quat"] = robot_obs["ee_pos_quat"]
         observations["gripper_position"] = robot_obs["gripper_position"]
+
+        # TODO Hardcoded asserts, change to based on camera dict
+        assert "shoulderview_left_image" in observations, "LEFT ZED CAMERA NOT STREAMING, RECONNECT!"
+        assert "shoulderview_right_image" in observations, "RIGHT ZED CAMERA NOT STREAMING, RECONNECT!"
+        assert "left_image" in observations, "LEFT REALSENSE CAMERA NOT STREAMING, RECONNECT!"
+        assert "right_image" in observations, "RIGHT REALSENSE CAMERA NOT STREAMING, RECONNECT!"
+
+        # TODO setting shoulderview_right as the agentview for the Campose experiments, remove later
+
+        # observations['selected_agentview_image'] = deepcopy(observations['shoulderview_right_image'])
         return observations
     def close(self):
         # TODO add other cleanup things as needed

@@ -83,7 +83,18 @@ class PandaRobot(Robot):
             0.8480939705504309,
         ]
 
+        # Resetting positions in Kitchen
+        self.reset_joint_positions = [
+            -0.0097146,
+            -0.53030559,
+            0.04198769,
+            -2.29382955,
+            0.03028904,
+            1.73564748,
+            0.04139311
+        ]
 
+        current_joints = self.get_joint_state()
 
         self.reset() # self.robot.go_home()
 
@@ -121,6 +132,8 @@ class PandaRobot(Robot):
                 action=action,
                 controller_cfg=self.reset_controller_cfg,
             )
+        if self.gripper_type == "robotiq":
+            self.gripper_interface.grasp(-1)
 
         # We added this sleep here to give the C++ controller time to reset from joint control mode to no control mode
         # to prevent some issues.
@@ -283,13 +296,15 @@ class PandaRobot(Robot):
 
 def main():
     robot = PandaRobot("OSC_POSE", gripper_type="robotiq")
-    current_joints = robot.get_joint_state()
-    robot.reset()
-    robot.gripper_interface.grasp(1)
-    time.sleep(3)
-    robot.gripper_interface.grasp(-1)
-
-    time.sleep(1)
+    while True:
+        current_joints = robot.get_joint_state()
+        robot.reset()
+        robot.gripper_interface.grasp(1)
+        print(f"Current joints are : {current_joints}")
+        time.sleep(3)
+        robot.gripper_interface.grasp(-1)
+        #
+        time.sleep(1)
 
 
 if __name__ == "__main__":

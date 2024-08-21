@@ -9,7 +9,7 @@ import numpy as np
 
 class DataCollector():
 
-    def __init__(self, save_dir, flush_freq = 50):
+    def __init__(self, save_dir, flush_freq = 200):
 
         self.total_tasks = 0
         self.transition_count = 0
@@ -21,7 +21,7 @@ class DataCollector():
         self.f_grp = None
         self.ep_data_grp = None
 
-        self.buffer = defaultdict(list)
+        self.buffer = None
 
         if not os.path.isdir(save_dir):
             os.makedirs(save_dir)
@@ -48,7 +48,7 @@ class DataCollector():
         print(f"Data Collector: recording data to {self.hdf5_path}")
 
         # Reset the buffer and increment counters
-        self.buffer = defaultdict(list)
+        self.buffer = None
         self.total_tasks += 1
 
     def maybe_acquire_flush_lock(self):
@@ -59,6 +59,8 @@ class DataCollector():
 
 
     def collect(self, data):
+        if self.buffer is None:
+            self.buffer = defaultdict(list)
         self.transition_count += 1
         self.buffer['obs'].append(data['obs'])
         self.buffer['act_abs'].append(data['act_abs'])
@@ -66,7 +68,7 @@ class DataCollector():
 
         if self.transition_count % self.flush_freq == 0:
             self._async_flusher.flush(self.buffer)
-            self.buffer = defaultdict(list)
+            self.buffer = None
 
 
     def _flush_buffer_to_disk(self, buffer):
@@ -107,7 +109,8 @@ class DataCollector():
         """
         print("End episode called")
         # First flush any remaining data
-        self._async_flusher.flush(self.buffer)
+        if self.buffer is not None:
+            self._async_flusher.flush(self.buffer)
 
         # Wait for flush to finish
         # TODO this is a hack using time.sleep to allow the flushing thread to flush the buffer to the disk. Fix this with synchro and conditions
@@ -135,6 +138,8 @@ class DataCollector():
         self.chunk_count = 0
 
         self.maybe_release_flush_lock()
+        if not self._async_flusher.get_running_status():
+            raise Exception("Async flusher is not running, stop server!")
 
 
     def close(self):
@@ -186,7 +191,7 @@ class AsyncFlusher(threading.Thread):
         with self._running_lock:
             self._running = status
 
-    def _get_running_status(self):
+    def get_running_status(self):
         """
         Check if the server is still running. Use a lock to guard this.
         :return: True if server is still running.
@@ -206,14 +211,17 @@ class AsyncFlusher(threading.Thread):
             # wait until signaled to collect some shit
             self._wait_on_flush()
 
-            if not self._get_running_status():
+            if not self.get_running_status():
                 print("\n{}: Getting running status, stop the thread!".format(self.__class__.__name__))
                 break
 
             if self._buffer_to_flush is not None:
                 with self.flush_lock:
-                    self._flush_function(self._buffer_to_flush)
-                    self._buffer_to_flush = None
+                    try:
+                        self._flush_function(self._buffer_to_flush)
+                        self._buffer_to_flush = None
+                    except:
+                        self._set_running_status(False)
 
     def stop(self):
         """

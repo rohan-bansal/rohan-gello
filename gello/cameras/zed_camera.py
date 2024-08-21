@@ -5,7 +5,7 @@ from typing import List, Optional, Tuple
 import numpy as np
 import matplotlib.pyplot as plt
 import cv2
-from cv2 import COLOR_BGRA2BGR
+from cv2 import COLOR_BGRA2BGR, COLOR_BGRA2RGB
 from copy import deepcopy
 import time
 
@@ -82,8 +82,8 @@ class ZedCamera(CameraDriver):
         self._camera.retrieve_measure(self._left_depth, sl.MEASURE.DEPTH, resolution=self.resolution)
         self._camera.retrieve_measure(self._right_depth, sl.MEASURE.DEPTH_RIGHT, resolution=self.resolution)
 
-        data['left_image'] = cv2.cvtColor(deepcopy(self._left_img.get_data()), COLOR_BGRA2BGR)
-        data['right_image'] = cv2.cvtColor(deepcopy(self._right_img.get_data()), COLOR_BGRA2BGR)
+        data['left_image'] = cv2.cvtColor(deepcopy(self._left_img.get_data()), COLOR_BGRA2RGB)
+        data['right_image'] = cv2.cvtColor(deepcopy(self._right_img.get_data()), COLOR_BGRA2RGB)
         data['left_depth'] = deepcopy(self._left_depth.get_data())[:, :, None]
         data['right_depth'] = deepcopy(self._right_depth.get_data())[:, :, None]
 
@@ -127,6 +127,6 @@ if __name__ == "__main__":
     for cam in cameras:
         cam_list.append(ZedCamera(cam))
 
-    debug_read(cam_list[0])
+    debug_read(cam_list[1])
 
     print()

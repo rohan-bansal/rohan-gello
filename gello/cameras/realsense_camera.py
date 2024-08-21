@@ -47,6 +47,8 @@ class RealSenseCamera(CameraDriver):
         self._pipeline.start(config)
         self._flip = flip
 
+        print(f"STARTED REALSENSE WITH ID : {self._device_id}")
+
     def read(
         self,
         img_size: Optional[Tuple[int, int]] = None,  # farthest: float = 0.12

@@ -17,23 +17,23 @@ from PIL import Image
 RESIZE_SHAPE = (128, 128)
 
 #TODO get env_args from demos and not hardcoded
-ENV_ARGS = {
-        "env_name": "EnvRealPandaDeoxys",
-        "type": 4,
-        'lang': "pick bowl and place on plate",
-        "env_kwargs": {
-            'camera_names_to_sizes':
-                {'agentview': (128, 128), 'eye_in_hand': (128, 128), "shoulderview_left" : (128, 128), "shoulderview_right" : (128, 128)},
-            'general_cfg_file': None,
-            'control_freq': 20,
-            'controller_type': 'OSC_POSE',
-            'controller_cfg_file': None,
-            'controller_cfg_dict': None,
-            'use_depth_obs': False, 'state_freq': 100.0, 'control_timeout': 1.0,
-            'has_gripper': True, 'use_visualizer': False,
-            'gripper_type':'robotiq'
-        }
-    }
+# ENV_ARGS = {
+#         "env_name": "EnvRealPandaDeoxys",
+#         "type": 4,
+#         'lang': "pick bowl and place on plate",
+#         "env_kwargs": {
+#             'camera_names_to_sizes':
+#                 {'agentview': (128, 128), 'eye_in_hand': (128, 128), "shoulderview_left" : (128, 128), "shoulderview_right" : (128, 128)},
+#             'general_cfg_file': None,
+#             'control_freq': 20,
+#             'controller_type': 'OSC_POSE',
+#             'controller_cfg_file': None,
+#             'controller_cfg_dict': None,
+#             'use_depth_obs': False, 'state_freq': 100.0, 'control_timeout': 1.0,
+#             'has_gripper': True, 'use_visualizer': False,
+#             'gripper_type':'robotiq'
+#         }
+#     }
 
 
 def center_crop(im, t_h, t_w):
@@ -79,6 +79,7 @@ def merge_hdf5s(demo_dir, save_dir, args):
 
     for i, source_hdf5_path in enumerate(all_hdf5s):
         print(f"Copying source demo: {i}")
+        print('try read: ', source_hdf5_path)
         with h5py.File(source_hdf5_path, "r") as f:
             # copy this episode over under a different name
             demo_str = "demo_{}".format(i)
@@ -106,7 +107,6 @@ def postprocess_hdf5(src_hdf5_path, dst_hdf5_path):
             f_dst_grp = f_dst.create_group("data")
             #First add env metadata
             # f_dst_grp.attrs["env_args"] = json.dumps(ENV_ARGS)
-           
 
             num_written = 0
             total_samples = 0
@@ -118,6 +118,7 @@ def postprocess_hdf5(src_hdf5_path, dst_hdf5_path):
                 if not written_env_args:
                     written_env_args = True
                     f_dst_grp.attrs["env_args"] = f_src["data"][src_demo_key].attrs['env_args']
+
 
                 # source group for this demonstration i.e. demo_{0,1,etc}
                 src_grp = f_src["data"][src_demo_key]
@@ -225,6 +226,7 @@ if __name__ == "__main__":
         default=None
     )
 
+    # Optional, if not provided, the lowest level subdirectory of demo_dir will be the task name
     parser.add_argument(
         "--task_name",
         type=str,
@@ -232,6 +234,9 @@ if __name__ == "__main__":
     )
 
     args = parser.parse_args()
+
+    if args.task_name == "":
+        args.task_name = args.demo_dir.split("/")[-1]
 
     if args.source_path is None:
         # create save dir if it doesn't exist
@@ -246,7 +251,7 @@ if __name__ == "__main__":
         source_hdf5_path = os.path.join(args.save_dir, f"{args.task_name}_source.hdf5")
     else:
         source_hdf5_path = args.source_path
-    assert os.path.exists(source_hdf5_path)
+    assert os.path.exists(source_hdf5_path), "Source demo does not exist"
     dest_hdf5_path = os.path.join(args.save_dir, f"{args.task_name}_demo.hdf5")
 
     postprocess_hdf5(src_hdf5_path=source_hdf5_path, dst_hdf5_path=dest_hdf5_path)

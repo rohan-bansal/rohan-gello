@@ -6,7 +6,8 @@ import numpy as np
 import cv2
 from PIL import Image
 import os
-
+import imageio
+import argparse
 
 ### With Old setup
 
@@ -69,53 +70,97 @@ import os
 # shoulderview_left_video_writer.release()
 # shoulderview_right_video_writer.release()
 
+def hdf_to_video(demo_fn, video_folder, task_name):
+    ### With New Setup
 
-### With New Setup
+    # demo_fn = "/home/aloha/nadun/Demos/experiment_1/merged/move_to_skynet/put_marker_in_bowl_demo.hdf5"
+    # video_folder = "/home/aloha/nadun/Demos/experiment_1/demo_videos"
 
-demo_fn = "/home/aloha/nadun/Demos/experiment_1/merged/put_marker_in_bowl_demo.hdf5"
-video_folder = "/home/aloha/nadun/Demos/experiment_1/demo_videos"
+    output_folder_name = task_name
 
-output_folder_name = "put_marker_in_bowl"
+    video_folder = os.path.join(video_folder,output_folder_name)
+    if not os.path.exists(video_folder):
+        os.makedirs(video_folder)
 
-video_folder = os.path.join(video_folder,output_folder_name)
-if not os.path.exists(video_folder):
-    os.makedirs(video_folder)
+    print(f"Saving videos to : {video_folder}")
+    print("==================================================================================================")
+    # demo_file = nx.nxload(demo_fn)
+    # print(demo_file.tree)
 
-demo_file = nx.nxload(demo_fn)
-print(demo_file.tree)
-
-demo_file = h5py.File(demo_fn)
-
-
-demos = demo_file['data']
-
-shoulderview_left_video_list = []
-# shoulderview_right_video_list = []
-
-for j, demo in enumerate(demos):
-    print(f"Processing demo: {j}")
-    shoulderview_left_images = demos[demo]['obs/shoulderview_left_rgb_left']
-    # shoulderview_right_images = demos[demo]['obs/shoulderview_right_image']
-    for i in range(shoulderview_left_images.shape[0]):
-        shoulderview_left_video_list.append(shoulderview_left_images[i])
-        # shoulderview_right_video_list.append(cv2.cvtColor(shoulderview_right_images[i], cv2.COLOR_BGR2RGB))
+    demo_file = h5py.File(demo_fn)
 
 
-shoulderview_left_video_fn = os.path.join(video_folder, "shoulderview_left_all_demos.mp4")
-# shoulderview_right_video_fn = os.path.join(video_folder, "shoulderview_right_all_demos.mp4")
-
-width = shoulderview_left_video_list[1].shape[0]
-height = shoulderview_left_video_list[1].shape[1]
-fps = 30
-
-shoulderview_left_video_writer = cv2.VideoWriter(shoulderview_left_video_fn, cv2.VideoWriter_fourcc(*'mp4v'), fps, (height, width))
-# shoulderview_right_video_writer = cv2.VideoWriter(shoulderview_right_video_fn, cv2.VideoWriter_fourcc(*'mp4v'), fps, (height, width))
-
-for i in range(len(shoulderview_left_video_list)):
-
-    shoulderview_left_video_writer.write(shoulderview_left_video_list[i])
-    # shoulderview_right_video_writer.write(shoulderview_right_video_list[i])
+    demos = demo_file['data']
 
 
-shoulderview_left_video_writer.release()
-# shoulderview_right_video_writer.release()
+    ##### With ImageIo
+
+    shoulderview_left_video_fn = os.path.join(video_folder, "shoulderview_left_all_demos.mp4")
+    shoulderview_right_video_fn = os.path.join(video_folder, "shoulderview_right_all_demos.mp4")
+    left_video_fn = os.path.join(video_folder, "left_realsense_all_demos.mp4")
+    right_video_fn = os.path.join(video_folder, "right_realsense_all_demos.mp4")
+
+    shoulderview_left_writer = imageio.get_writer(shoulderview_left_video_fn, fps=20)
+    shoulderview_right_writer = imageio.get_writer(shoulderview_right_video_fn, fps=20)
+    left_writer = imageio.get_writer(left_video_fn, fps=20)
+    right_writer = imageio.get_writer(right_video_fn, fps=20)
+
+
+    for j, demo in enumerate(demos):
+        print(f"Processing demo: {j}")
+        shoulderview_left_images = demos[demo]['obs/shoulderview_left_image']
+        shoulderview_right_images = demos[demo]['obs/shoulderview_right_image']
+
+        left_images = demos[demo]['obs/left_image']
+        right_images = demos[demo]['obs/right_image']
+        for i in range(shoulderview_left_images.shape[0]):
+            shoulderview_left_writer.append_data(shoulderview_left_images[i])
+            shoulderview_right_writer.append_data(shoulderview_right_images[i])
+
+            left_writer.append_data(left_images[i])
+            right_writer.append_data(right_images[i])
+
+    shoulderview_left_writer.close()
+    shoulderview_right_writer.close()
+
+    left_writer.close()
+    right_writer.close()
+
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+
+    # location of folder to save hdf5 files in
+    parser.add_argument(
+        "--demo",
+        default="",
+        type=str,
+        required=True,
+    )
+
+    # location of source folder with hdf5s to merge / postprocess (optional)
+    # if not provided, a source.hdf5 folder must be present in @save_dir,
+    # corresponding to the merged source demonstration file.
+    parser.add_argument(
+        "--save_dir",
+        type=str,
+        default="",
+        required=True
+    )
+
+
+    parser.add_argument(
+        "--task_name",
+        type=str,
+        default=""
+    )
+
+    args = parser.parse_args()
+
+    if args.task_name == "":
+        demo_name = args.demo.split('/')[-1]
+        ind = demo_name.find("_demo")
+        args.task_name = demo_name[0:ind]
+
+    hdf_to_video(args.demo, args.save_dir, args.task_name)
