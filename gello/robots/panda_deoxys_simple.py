@@ -280,8 +280,10 @@ class PandaRobot(Robot):
         current_pos = current_pose[:3, 3:]
         current_rot = current_pose[:3, :3]
 
-        eef_pos = np.array(current_pos)
-        eef_quat = np.array(transform_utils.mat2quat(current_rot))[:, None]
+        eef_pos = np.squeeze(np.array(current_pos))
+        eef_quat = np.squeeze(np.array(transform_utils.mat2quat(current_rot))[:, None])
+
+        eef_angle = transform_utils.quat2axisangle(np.copy(eef_quat))
         gripper_pos = np.array([joints[-1]])
         return {
             "joint_positions": joints[:-1],
@@ -289,7 +291,8 @@ class PandaRobot(Robot):
             # "ee_pos_quat": pos_quat,
             "eef_pos": eef_pos,
             "eef_quat": eef_quat,
-            "ee_pose": np.array(eef_pos.tolist() + eef_quat.tolist()),
+            "eef_axis_angle": eef_angle,
+            "eef_pose": np.array(eef_pos.tolist() + eef_quat.tolist()),
             "gripper_position": gripper_pos,
         }
 
