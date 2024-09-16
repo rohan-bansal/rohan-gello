@@ -74,6 +74,23 @@ class Quest_Agent():
         controller_offset = np.array([[1, 0, 0],
                                       [0, 0, 1],
                                       [0, 1, 0]])
+        #
+
+        #
+        # POTENTIAL SOLUTION
+        controller_offset = np.array([[0, 1, 0],
+                                      [0, 0, 1],
+                                      [-1, 0, 0]])
+
+        controller_offset = np.array([[-1, 0, 0],
+                                      [0, 0, 1],
+                                      [0, -1, 0]])
+
+        controller_offset = np.array([[0, 1, 0],
+                                      [-1, 0, 0],
+                                      [0, 0, 1]])
+
+
 
 
         self.controller_offset = quaternion.from_rotation_matrix(controller_offset)
@@ -326,7 +343,7 @@ class Quest_Agent():
 
 
 if __name__ == "__main__":
-    quest_controller = Quest(debug=True)
+    quest_controller = Quest_Agent(debug=True)
     while True:
         state = quest_controller.get_controller_state()
         print(state)

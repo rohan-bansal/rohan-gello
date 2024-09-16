@@ -106,7 +106,6 @@ def debug_read(camera):
     cv2.namedWindow("zed_depth")
 
 
-
     while True:
         time.sleep(0.05)
 
@@ -119,6 +118,25 @@ def debug_read(camera):
         cv2.imshow("zed_image", img_concat)
         cv2.imshow("zed_depth", depth_concat)
 
+def debug_read_all(cam_list):
+    cv2.namedWindow("zed_image")
+    cv2.namedWindow("zed_depth")
+
+    while True:
+        time.sleep(0.05)
+        img_list = []
+        depth_list = []
+        for cam in cam_list:
+            data = cam.read()
+            img_list.append(data['left_image'])
+            depth_list.append(data['left_depth'])
+
+        img_concat = np.concatenate(img_list, axis=1)
+        depth_concat = np.concatenate(depth_list, axis=1)
+        depth_concat = np.concatenate((depth_concat, depth_concat, depth_concat), axis=-1)
+        cv2.waitKey(1)
+        cv2.imshow("zed_image", img_concat)
+        cv2.imshow("zed_depth", depth_concat)
 
 
 if __name__ == "__main__":
@@ -127,6 +145,7 @@ if __name__ == "__main__":
     for cam in cameras:
         cam_list.append(ZedCamera(cam))
 
-    debug_read(cam_list[1])
+    # debug_read(cam_list[2])
+    debug_read_all(cam_list)
 
     print()

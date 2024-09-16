@@ -301,13 +301,16 @@ def main():
     robot = PandaRobot("OSC_POSE", gripper_type="robotiq")
     while True:
         current_joints = robot.get_joint_state()
-        robot.reset()
-        robot.gripper_interface.grasp(1)
-        print(f"Current joints are : {current_joints}")
-        time.sleep(3)
-        robot.gripper_interface.grasp(-1)
+        # robot.reset()
+        # robot.gripper_interface.grasp(1)
+        # print(f"Current joints are : {current_joints}")
+        obs = robot.get_observations()
+        print(f"eef position: {obs['eef_pos']}")
+        # time.sleep(3)
+        # robot.gripper_interface.grasp(-1)
         #
-        time.sleep(1)
+        # time.sleep(1)
+        time.sleep(0.1)
 
 
 if __name__ == "__main__":

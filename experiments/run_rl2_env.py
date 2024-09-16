@@ -41,8 +41,10 @@ class Args:
     left_camera_port: int = 5003
     left_camera_sn: str = "213722070937"
     right_camera_sn: str = "151222077158"
-    shoulderview_right_sn: int = 18482824
-    shoulderview_left_sn: int = 14620168
+    shoulderview_right_sn: int = 21497414
+    # shoulderview_left_sn: int = 14620168 #Zed mini shoulderview left
+    shoulderview_left_sn: int = 20036094
+    wrist_camera_sn: int = 18482824
     camera_type: str = "both" # can be 'Zed' or 'zmq' or 'RealSense' or 'both'
     save_depth_obs: bool = False
     hostname: str = "127.0.0.1"
@@ -56,7 +58,7 @@ class Args:
     save_pkl: bool = False # use_save_interface: bool = False
     save_hdf5: bool = True
     # data_dir: str = "/home/aloha/nadun/Demos/experiment_1" # provide save dir here
-    data_dir: str = "/media/aloha/Data/robomimic-v2/Demos/Experiment-Collector/put_screwdriver_in_drawer"  # provide save dir here
+    data_dir: str = "/media/aloha/Data/robomimic-v2/Demos/Experiment-Collector/baking"  # provide save dir here
     task: str = None
     # Dont change below
     bimanual: bool = False
@@ -104,6 +106,8 @@ def main(args):
                 cam_dict["shoulderview_left"] = ZedCamera(cam)
             elif cam.serial_number == args.shoulderview_right_sn:
                 cam_dict["shoulderview_right"] = ZedCamera(cam)
+            elif cam.serial_number == args.wrist_camera_sn:
+                cam_dict["wrist"] = ZedCamera(cam)
 
         ### Starting Realsense cameras
 
@@ -143,9 +147,11 @@ def main(args):
 
             "camera_dict" : {'shoulderview_left': {'size' : (128, 128), 'sn' : args.shoulderview_left_sn, 'type': "Zed"},
                              'shoulderview_right': {'size': (128, 128), 'sn': args.shoulderview_right_sn, 'type': "Zed"},
+                             'wrist' : {'size': (128, 128), 'sn': args.wrist_camera_sn, 'type': "Zed"},
                              'left': {'size': (128, 128), 'sn': args.left_camera_sn, 'type': "RealSense"},
                              'right': {'size': (128, 128), 'sn': args.right_camera_sn, 'type': "RealSense"},
                              },
+            # "camera_dict" : {},
             'general_cfg_file': None,
             'control_freq': 20,
             'controller_type': 'OSC_POSE',
@@ -283,6 +289,7 @@ def main(args):
                     obs, (act_delta, act_abs) = env.step(action)
                     data['act_delta'] = act_delta
                     data['act_abs'] = act_abs
+                    data['control_enabled'] = controller_state['engaged']
                     data_collector.collect(data)
 
 
@@ -293,11 +300,11 @@ def main(args):
                     obs, (act_delta, act_abs) = env.step(action)
                     data['act_delta'] = act_delta
                     data['act_abs'] = act_abs
+                    data['control_enabled'] = controller_state['engaged']
                     data_collector.collect(data)
 
                 # STOP RECORDING
                 elif state == "stop":
-
 
                     # Resetting robot
                     data_collector.end_episode(success=True)

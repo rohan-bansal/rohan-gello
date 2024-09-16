@@ -150,6 +150,8 @@ def merge_chunks_and_create_dest_grp(src_grp, dst_grp):
     actions_merged = []
     absolute_actions_merged = []
     ordered_chunk_names = sorted([chunk for chunk in src_grp.keys()], key=lambda x: int(x.split("_")[1]))
+    control_enabled_merged = []
+
     for chunk in ordered_chunk_names:
         # Merging delta actions
         actions = src_grp[chunk]["action"]
@@ -165,6 +167,11 @@ def merge_chunks_and_create_dest_grp(src_grp, dst_grp):
         for obs in all_obs:
             obs_key_to_merged_obs[obs].append(all_obs[obs])
 
+        # merged control enabled
+        if "control_enabled" in src_grp[chunk]:
+            control_enabled = src_grp[chunk]['control_enabled']
+            control_enabled_merged.append(control_enabled)
+
     actions_merged = np.concatenate(actions_merged, axis=0)
     dst_grp.create_dataset("actions", data=np.array(actions_merged))
     if len(absolute_actions_merged) > 0:
@@ -176,6 +183,11 @@ def merge_chunks_and_create_dest_grp(src_grp, dst_grp):
         if "image" in obs or "rgb" in obs:
             merged_obs = resize_rgb_images(merged_obs, RESIZE_SHAPE)
         dst_grp.create_dataset(f"obs/{obs}", data=np.array(merged_obs))
+
+    # Add control enabled array
+    if len(control_enabled_merged) > 0:
+        control_enabled_merged = np.concatenate(control_enabled_merged, axis=0)
+        dst_grp.create_dataset("control_enabled", data=np.array(control_enabled_merged))
 
     delta_actions = np.zeros(actions_merged.shape)
     delta_actions[1:, :] = actions_merged[1:, :] - actions_merged[0:-1, :]
@@ -193,9 +205,10 @@ def merge_chunks_and_create_dest_grp(src_grp, dst_grp):
     dst_grp.create_dataset("dones", data=np.array(dones))
 
     # Add joint position obs without gripper obs
-
     joint_positions = dst_grp['obs/joint_positions'][:]
     dst_grp.create_dataset("obs/joint_position", data=np.array(np.copy(joint_positions[:])))
+
+
 
     return dst_grp
 

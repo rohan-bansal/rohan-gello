@@ -42,6 +42,7 @@
   - `python merged_hdf5_to_videos.py --demo=<path to demo> --save_dir=<where to save the videos> --task_name=<name of task> (optional)`
 - Upload the postprocessed file (ends with "demo")
   - `rsync -ah -P <path to file> nkra3@sky1.cc.gatech.edu:/coc/flash7/nkra3/Droid/robomimic-dev/datasets/kitchen/`
+  - `rsync -ah -P <path to file> kwang601@sky1.cc.gatech.edu:/coc/flash8/kwang601/robomimic-dev/datasets/kitchen/`
 
 ## Testing Models:
 

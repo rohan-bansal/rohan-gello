@@ -65,6 +65,7 @@ class DataCollector():
         self.buffer['obs'].append(data['obs'])
         self.buffer['act_abs'].append(data['act_abs'])
         self.buffer['act_delta'].append(data['act_delta'])
+        self.buffer['control_enabled'].append(data['control_enabled'])
 
         if self.transition_count % self.flush_freq == 0:
             self._async_flusher.flush(self.buffer)
@@ -80,6 +81,7 @@ class DataCollector():
         obs_buffer = buffer["obs"]
         act_delta_buffer = buffer["act_delta"]
         act_abs_buffer = buffer["act_abs"]
+        enabled_buffer = buffer["control_enabled"]
 
         # Flush obs
         for k in obs_buffer[0]:
@@ -87,11 +89,14 @@ class DataCollector():
             self.ep_data_grp.create_dataset(f"chunk_{self.chunk_count}/obs/{k}", data=obs_chunk_to_flush)
 
         # Flush actions
-
         act_chunk_to_flush = np.stack(act_delta_buffer)
         self.ep_data_grp.create_dataset(f"chunk_{self.chunk_count}/action", data=act_chunk_to_flush)
         act_chunk_to_flush = np.stack(act_abs_buffer)
         self.ep_data_grp.create_dataset(f"chunk_{self.chunk_count}/action_absolute", data=act_chunk_to_flush)
+
+        # Flush teleop state (i.e. is the user actively controlling)
+        enabled_chunk_to_flush = np.stack(enabled_buffer)
+        self.ep_data_grp.create_dataset(f"chunk_{self.chunk_count}/control_enabled", data=enabled_chunk_to_flush)
 
         self.chunk_count += 1
 

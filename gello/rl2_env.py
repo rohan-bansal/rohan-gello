@@ -103,6 +103,7 @@ class RobotEnv:
         # TODO Hardcoded asserts, change to based on camera dict
         assert "shoulderview_left_image" in observations, "LEFT ZED CAMERA NOT STREAMING, RECONNECT!"
         assert "shoulderview_right_image" in observations, "RIGHT ZED CAMERA NOT STREAMING, RECONNECT!"
+        assert "wrist_image" in observations, "WRIST CAMERA NOT STREAMING, RECONNECT!"
         assert "left_image" in observations, "LEFT REALSENSE CAMERA NOT STREAMING, RECONNECT!"
         assert "right_image" in observations, "RIGHT REALSENSE CAMERA NOT STREAMING, RECONNECT!"
 

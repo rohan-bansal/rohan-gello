@@ -97,11 +97,13 @@ def hdf_to_video(demo_fn, video_folder, task_name):
 
     shoulderview_left_video_fn = os.path.join(video_folder, "shoulderview_left_all_demos.mp4")
     shoulderview_right_video_fn = os.path.join(video_folder, "shoulderview_right_all_demos.mp4")
+    wrist_video_fn = os.path.join(video_folder, "wrist_all_demos.mp4")
     left_video_fn = os.path.join(video_folder, "left_realsense_all_demos.mp4")
     right_video_fn = os.path.join(video_folder, "right_realsense_all_demos.mp4")
 
     shoulderview_left_writer = imageio.get_writer(shoulderview_left_video_fn, fps=20)
     shoulderview_right_writer = imageio.get_writer(shoulderview_right_video_fn, fps=20)
+    wrist_writer = imageio.get_writer(wrist_video_fn, fps=20)
     left_writer = imageio.get_writer(left_video_fn, fps=20)
     right_writer = imageio.get_writer(right_video_fn, fps=20)
 
@@ -110,18 +112,21 @@ def hdf_to_video(demo_fn, video_folder, task_name):
         print(f"Processing demo: {j}")
         shoulderview_left_images = demos[demo]['obs/shoulderview_left_image']
         shoulderview_right_images = demos[demo]['obs/shoulderview_right_image']
+        wrist_images = demos[demo]['obs/wrist_image']
 
         left_images = demos[demo]['obs/left_image']
         right_images = demos[demo]['obs/right_image']
         for i in range(shoulderview_left_images.shape[0]):
             shoulderview_left_writer.append_data(shoulderview_left_images[i])
             shoulderview_right_writer.append_data(shoulderview_right_images[i])
+            wrist_writer.append_data(wrist_images[i])
 
             left_writer.append_data(left_images[i])
             right_writer.append_data(right_images[i])
 
     shoulderview_left_writer.close()
     shoulderview_right_writer.close()
+    wrist_writer.close()
 
     left_writer.close()
     right_writer.close()
