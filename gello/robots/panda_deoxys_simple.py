@@ -94,7 +94,6 @@ class PandaRobot(Robot):
             0.04139311
         ]
 
-        current_joints = self.get_joint_state()
 
         self.reset() # self.robot.go_home()
 
@@ -105,6 +104,11 @@ class PandaRobot(Robot):
 
     
     def reset(self):
+
+        #TODO move this down below later
+
+        if self.gripper_type == "robotiq":
+            self.gripper_interface.grasp(-1)
         self.robot_interface.reset()
         time.sleep(1.0)
         print("restarting the robot interface")
@@ -132,8 +136,8 @@ class PandaRobot(Robot):
                 action=action,
                 controller_cfg=self.reset_controller_cfg,
             )
-        if self.gripper_type == "robotiq":
-            self.gripper_interface.grasp(-1)
+        # if self.gripper_type == "robotiq":
+        #     self.gripper_interface.grasp(-1)
 
         # We added this sleep here to give the C++ controller time to reset from joint control mode to no control mode
         # to prevent some issues.
@@ -141,7 +145,7 @@ class PandaRobot(Robot):
         print("RESET DONE")
 
     def num_dofs(self) -> int:
-        """Get the number of joints of the robot.
+        """Get the number of joints of `the robot.
 
         Returns:
             int: The number of joints of the robot.
@@ -155,16 +159,34 @@ class PandaRobot(Robot):
             T: The current state of the leader robot.
         """
 
-        robot_joints = self.robot_interface._state_buffer[-1].q
+        joint_positions = self.robot_interface._state_buffer[-1].q
+        joint_velocities = self.robot_interface._state_buffer[-1].dq
 
+        # if self.gripper_type == "franka":
+        #     gripper_width = self.robot_interface._gripper_state_buffer[-1].width
+        # elif self.gripper_type == "robotiq":
+        #     gripper_width = self.gripper_interface.get_gripper_act()
+
+        # jointpos = np.append(robot_joints, gripper_width)
+
+        joint_state = {
+            "joint_positions": np.array(joint_positions),
+            "joint_velocities": np.array(joint_velocities)
+        }
+
+        return joint_state
+
+    def get_gripper_state(self):
         if self.gripper_type == "franka":
-            gripper_width = self.robot_interface._gripper_state_buffer[-1].width
+            gripper_pos = self.robot_interface._gripper_state_buffer[-1].width
         elif self.gripper_type == "robotiq":
-            gripper_width = self.gripper_interface.get_gripper_act()
+            # TODO: 0 is fully open, 1 is fully closed. This is to conform to the DROID convention
+            # TODO: maybe change to different variables, one for gripper position and 1 to show absolute width
+            gripper_pos = self.gripper_interface.get_gripper_act()
 
-        jointpos = np.append(robot_joints, gripper_width)
+        return np.array(gripper_pos)
 
-        return jointpos
+    # def get_robot_state(self):
 
 
     def step(self, action: np.ndarray) -> tuple:
@@ -274,7 +296,7 @@ class PandaRobot(Robot):
         pass
 
     def get_observations(self) -> Dict[str, np.ndarray]:
-        joints = self.get_joint_state()
+        joint_state = self.get_joint_state()
 
         current_pose = self.robot_interface.last_eef_pose
         current_pos = current_pose[:3, 3:]
@@ -284,11 +306,10 @@ class PandaRobot(Robot):
         eef_quat = np.squeeze(np.array(transform_utils.mat2quat(current_rot))[:, None])
 
         eef_angle = transform_utils.quat2axisangle(np.copy(eef_quat))
-        gripper_pos = np.array([joints[-1]])
+        gripper_pos = self.get_gripper_state()
         return {
-            "joint_positions": joints[:-1],
-            # "joint_velocities": joints, # unused?
-            # "ee_pos_quat": pos_quat,
+            "joint_positions": joint_state["joint_positions"],
+            "joint_velocities": joint_state["joint_velocities"], # unused?
             "eef_pos": eef_pos,
             "eef_quat": eef_quat,
             "eef_axis_angle": eef_angle,
@@ -305,7 +326,7 @@ def main():
         # robot.gripper_interface.grasp(1)
         # print(f"Current joints are : {current_joints}")
         obs = robot.get_observations()
-        print(f"eef position: {obs['eef_pos']}")
+        print(obs)
         # time.sleep(3)
         # robot.gripper_interface.grasp(-1)
         #

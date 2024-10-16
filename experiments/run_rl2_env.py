@@ -58,7 +58,7 @@ class Args:
     save_pkl: bool = False # use_save_interface: bool = False
     save_hdf5: bool = True
     # data_dir: str = "/home/aloha/nadun/Demos/experiment_1" # provide save dir here
-    data_dir: str = "/media/aloha/Data/robomimic-v2/Demos/Experiment-Collector/baking"  # provide save dir here
+    data_dir: str = "/media/aloha/Data/robomimic-v2/Demos/Retriever"  # provide save dir here
     task: str = None
     # Dont change below
     bimanual: bool = False
@@ -111,8 +111,8 @@ def main(args):
 
         ### Starting Realsense cameras
 
-        cam_dict["left"] = RealSenseCamera(device_id=args.left_camera_sn)
-        cam_dict["right"] = RealSenseCamera(device_id=args.right_camera_sn)
+        # cam_dict["left"] = RealSenseCamera(device_id=args.left_camera_sn)
+        # cam_dict["right"] = RealSenseCamera(device_id=args.right_camera_sn)
 
 
         camera_clients = {
@@ -148,8 +148,8 @@ def main(args):
             "camera_dict" : {'shoulderview_left': {'size' : (128, 128), 'sn' : args.shoulderview_left_sn, 'type': "Zed"},
                              'shoulderview_right': {'size': (128, 128), 'sn': args.shoulderview_right_sn, 'type': "Zed"},
                              'wrist' : {'size': (128, 128), 'sn': args.wrist_camera_sn, 'type': "Zed"},
-                             'left': {'size': (128, 128), 'sn': args.left_camera_sn, 'type': "RealSense"},
-                             'right': {'size': (128, 128), 'sn': args.right_camera_sn, 'type': "RealSense"},
+                             # 'left': {'size': (128, 128), 'sn': args.left_camera_sn, 'type': "RealSense"},
+                             # 'right': {'size': (128, 128), 'sn': args.right_camera_sn, 'type': "RealSense"},
                              },
             # "camera_dict" : {},
             'general_cfg_file': None,

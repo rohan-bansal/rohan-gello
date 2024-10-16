@@ -114,15 +114,15 @@ def hdf_to_video(demo_fn, video_folder, task_name):
         shoulderview_right_images = demos[demo]['obs/shoulderview_right_image']
         wrist_images = demos[demo]['obs/wrist_image']
 
-        left_images = demos[demo]['obs/left_image']
-        right_images = demos[demo]['obs/right_image']
+        #left_images = demos[demo]['obs/left_image']
+        #right_images = demos[demo]['obs/right_image']
         for i in range(shoulderview_left_images.shape[0]):
             shoulderview_left_writer.append_data(shoulderview_left_images[i])
             shoulderview_right_writer.append_data(shoulderview_right_images[i])
             wrist_writer.append_data(wrist_images[i])
 
-            left_writer.append_data(left_images[i])
-            right_writer.append_data(right_images[i])
+            #left_writer.append_data(left_images[i])
+            #right_writer.append_data(right_images[i])
 
     shoulderview_left_writer.close()
     shoulderview_right_writer.close()

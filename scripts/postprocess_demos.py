@@ -15,6 +15,7 @@ from PIL import Image
 
 
 RESIZE_SHAPE = (128, 128)
+#RESIZE_SHAPE = (672, 376)
 
 #TODO get env_args from demos and not hardcoded
 # ENV_ARGS = {

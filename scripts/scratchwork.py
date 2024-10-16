@@ -4,7 +4,7 @@ import h5py
 from collections import defaultdict
 import json
 
-demo_fn = "/media/aloha/Data/robomimic-v2/Demos/Merged/can/move_to_skynet/left_cam_high_75_demos_filtered.hdf5"
+demo_fn = "/media/aloha/Data/robomimic-v2/Demos/Droid_demos/Can_retriever/spatial_retrieved.hdf5"
 
 demo = nx.nxload(demo_fn)
 print(demo.tree)
@@ -12,7 +12,7 @@ print(demo.tree)
 demo_file = h5py.File(demo_fn)
 demo = demo_file['data/demo_0']
 
-control_enabled = demo["control_enabled"][:]
+gripper_pos = demo["obs/gripper_position"][:]
 # absolute_actions = demo['absolute_actions'][:]
 # delta_actions = demo['delta_actions'][:]
 #

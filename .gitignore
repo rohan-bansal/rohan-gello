@@ -30,3 +30,5 @@ MUJOCO_LOG.TXT
 
 pat
 ./rl2_experiment
+
+/cameras/calibration/configs

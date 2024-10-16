@@ -34,7 +34,8 @@ class ZedCamera(CameraDriver):
         if self.resize:
             self.resize_resolution = config.get('resize_resolution', (128, 128))
 
-        self.resolution = config.get('zed_resolution', sl.RESOLUTION.VGA)
+        # self.resolution = config.get('zed_resolution', sl.RESOLUTION.VGA)
+        self.resolution = config.get('zed_resolution', sl.RESOLUTION.HD720)
 
         # Start the camera
 
@@ -60,6 +61,11 @@ class ZedCamera(CameraDriver):
         self._right_img = sl.Mat()
         self._left_depth = sl.Mat()
         self._right_depth = sl.Mat()
+
+        self.camera_information = self._camera.get_camera_information()
+        self.all_intrinsics = self.camera_information.camera_configuration.calibration_parameters
+
+        print()
 
     def read(
         self,
@@ -145,7 +151,7 @@ if __name__ == "__main__":
     for cam in cameras:
         cam_list.append(ZedCamera(cam))
 
-    # debug_read(cam_list[2])
-    debug_read_all(cam_list)
+    debug_read(cam_list[0])
+    # debug_read_all(cam_list)
 
     print()
