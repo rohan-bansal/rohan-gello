@@ -16,9 +16,9 @@ from gello.cameras.camera import CameraDriver
 class ZedCamera(CameraDriver):
 
     def __repr__(self) -> str:
-        return f"ZedCamera(serial_number={self.serial_number})"
+        return f"ZedCamera(name= {self.cam_name}, serial_number={self.serial_number})"
 
-    def __init__(self, camera_properties:sl.DeviceProperties, config:Optional[dict] = None):
+    def __init__(self, cam_name, config):
         """
 
         Args:
@@ -26,8 +26,17 @@ class ZedCamera(CameraDriver):
             config: dictionary containing camera config
         """
         # Setting some class vars
-        if config is None:
-            config = dict()
+        # TODO: do we need a cam name?
+        self.cam_name = cam_name
+        self.serial_number = config['sn']
+        cameras = sl.Camera.get_device_list()
+
+        camera_properties = None
+        for cam in cameras:
+            if cam.serial_number == self.serial_number:
+                camera_properties = cam
+        if camera_properties is None:
+            raise Exception(f"Could not find Zed camera with serial number: {self.serial_number}")
 
         self.serial_number = str(camera_properties.serial_number)
         self.resize = config.get('resize', False)
