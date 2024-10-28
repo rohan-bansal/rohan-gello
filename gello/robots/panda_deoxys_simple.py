@@ -41,6 +41,7 @@ class PandaRobot(Robot):
         #     ip_address="localhost",
         # )
 
+        print(f"Using config at : {os.path.join(config_root)} charmander.yml")
         self.robot_interface = FrankaInterface(
             general_cfg_file=os.path.join(config_root, "charmander.yml"), # TODO check
             control_freq=20,

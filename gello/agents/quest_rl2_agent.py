@@ -55,7 +55,7 @@ class GraspCommand():
 
 
 class Quest_Agent():
-    def __init__(self, robot_interface, debug=False):
+    def __init__(self, robot_interface=None, debug=False):
         # TODO maybe find a way to not need the robot interface passed into client
 
         self.robot_interface = robot_interface
@@ -153,8 +153,19 @@ class Quest_Agent():
         self.vr_state = None
         self.prev_controller_state = None
 
-        self.set_robot_transform()
+        if self.robot_interface is not None:
+            self.set_robot_transform()
 
+    def get_dummy_controller_state(self):
+        with self.controller_state_lock:
+            # self.grip_pressed = False
+            # self.trigger_pressed = False
+            controllers = self.oculus_reader.get_controller_inputs()
+
+            while not controllers:  # busy wait for the headset to wake up
+                time.sleep(0.001)
+                controllers = self.oculus_reader.get_controller_inputs()
+        return controllers
 
     def get_controller_state(self):
         with self.controller_state_lock:
@@ -345,6 +356,6 @@ class Quest_Agent():
 if __name__ == "__main__":
     quest_controller = Quest_Agent(debug=True)
     while True:
-        state = quest_controller.get_controller_state()
+        state = quest_controller.get_dummy_controller_state()
         print(state)
         time.sleep(0.05)

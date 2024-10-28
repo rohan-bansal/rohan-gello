@@ -83,7 +83,7 @@ def main(args):
 
     # TODO: correct the cam dict
     cam_dict = {}
-    cam_config_dict = {}
+    cam_config_dict = None
 
     # TODO make the setting of the camera dict cleaner
 
