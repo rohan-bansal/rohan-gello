@@ -329,62 +329,9 @@ class Quest_Agent():
 
         self.prev_controller_state = None
         self.set_robot_transform()
-
         self.engaged = False
 
 
-    def handle_task_completion(self):
-        """
-        Called on task completion. Should disengage control and handle this appropriately.
-        """
-
-        print("You completed the task!")
-
-        ### TODO: how can we disengage control here? ###
-
-        # toggle this bit to deliver an acknowledgment to the server
-        self.task_completion_ack = (self.task_completion_ack + 1) % 2
-
-    def handle_task_timeout(self):
-        """
-        Called on task timeout. Should disengage control and handle this appropriately.
-        """
-
-        print("TIMEOUT: You took too long to complete the task...")
-
-        ### TODO: how can we disengage control here? ###
-
-        # toggle this bit to deliver an acknowledgment to the server
-        self.task_timeout_ack = (self.task_timeout_ack + 1) % 2
-
-    def get_controller_state_old(self):
-
-        # self.update_controller_state()
-        with self.controller_state_lock:
-            controller_state = dict()
-            controller_state['pos_delta'] = self.pos_delta  # Not needed currently
-            controller_state['target_ori'] = self.target_ori  # target orientation for robot ee
-            controller_state['target_pose'] = self.target_pose  # target pose for robot ee [pos, ori]
-
-            self.grasp_command.update_grasp_command(self.trackpad_val)
-            controller_state['grasp'] = self.grasp_command.grasp
-            controller_state['grasp_command'] = self.grasp_command.get_json_grasp_command()
-
-            # Roboteleop specific controller states
-            controller_state['reset'] = self.reset_state  # on menu button press
-            # Controller is engaged if we are controlling the pose (with trigger)
-            # or if we are controlling the gripper (with trackpad)
-            # or if we squeeze the grip (which is used for DAgger mode)
-            controller_state[
-                'engage'] = self.trigger_pressed or self.grip_pressed  # or (self.trackpad_val.is_active == 1)
-            controller_state['completion'] = self.task_completion_ack  # on a separate button press
-            controller_state['timeout'] = self.task_timeout_ack
-
-            # Dagger controls:
-            controller_state['clutch'] = self.trigger_pressed  # or (self.trackpad_val.is_active == 1)
-            controller_state['intervene'] = controller_state['clutch']
-
-            return controller_state
 
 
 if __name__ == "__main__":
