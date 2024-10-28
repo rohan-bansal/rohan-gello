@@ -25,9 +25,10 @@ from gello.rl2_env import RobotEnv
 from gello.robots.robot import PrintRobot
 from gello.robots.panda_deoxys_simple import PandaRobot
 from gello.zmq_core.robot_node import ZMQClientRobot
-from gello.cameras.zed_camera import ZedCamera
+# from gello.cameras.zed_camera import ZedCamera
 from gello.cameras.realsense_camera import RealSenseCamera
-import pyzed.sl as sl
+#TODO install pyzed and use it
+# import pyzed.sl as sl
 
 
 def print_color(*args, color=None, attrs=(), **kwargs):
@@ -61,9 +62,11 @@ class Args:
     gello_port: Optional[str] = None
     save_pkl: bool = False # use_save_interface: bool = False
     save_hdf5: bool = True
-    data_dir: str = "/media/aloha/Data/robomimic-v2/Demos/Retriever"  # provide save dir here
+    # data_dir: str = "/media/aloha/Data/robomimic-v2/Demos/Retriever"  # provide save dir here
+    data_dir: str = "/home/mbronars/nadun/teleop_testing"  # provide save dir here
     task: str = None
     # Dont change below
+    bimanual: bool = False
     verbose: bool = False
 
 
@@ -78,8 +81,8 @@ def main(args):
         os.makedirs(data_save_dir, exist_ok=True)
 
 
-    ### Starting the Zed cameras
-    cameras = sl.Camera.get_device_list()
+    ### TODO Starting the Zed cameras
+    # cameras = sl.Camera.get_device_list()
 
     # TODO: correct the cam dict
     cam_dict = {}
@@ -221,7 +224,7 @@ def main(args):
                 continue
             action = controller_state['target_pose'] + controller_state['gripper_act']
 
-
+            # TODO: maybe use a state machine library for control loop
             if controller_state['engaged'] and state == "idle":
                 state = "start"
             elif state == "start":

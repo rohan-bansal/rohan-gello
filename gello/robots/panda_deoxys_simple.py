@@ -60,7 +60,8 @@ class PandaRobot(Robot):
 
         self.controller_type = controller_type
         if controller_type == "OSC_POSE":
-            self.controller_cfg_file = os.path.join(config_root, "osc-pose-controller.yml") # TODO check
+            # self.controller_cfg_file = os.path.join(config_root, "osc-pose-controller.yml") # TODO check
+            self.controller_cfg_file = os.path.join(config_root, "osc-pose-controller-absolute.yml")  # TODO check
         elif controller_type == "JOINT_IMPEDANCE":
             self.controller_cfg_file = os.path.join(config_root, "joint-impedance-controller.yml") # TODO check
         else:
