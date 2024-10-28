@@ -64,38 +64,21 @@ class Quest_Agent():
 
         # Define reference frames and transforms
 
-
+        # TODO: we don't need these anymore
         # Golden Controller offset for Franka in RL2
         controller_offset = np.array([[0, -1, 0],
                                       [1, 0, 0],
                                       [0, 0, 1]])
 
         # Golden Controller offset for Franka in kitchen
-        controller_offset = np.array([[1, 0, 0],
-                                      [0, 0, 1],
-                                      [0, 1, 0]])
-        #
-
-        #
-        # POTENTIAL SOLUTION
-        controller_offset = np.array([[0, 1, 0],
-                                      [0, 0, 1],
-                                      [-1, 0, 0]])
-
-        controller_offset = np.array([[-1, 0, 0],
-                                      [0, 0, 1],
-                                      [0, -1, 0]])
 
         controller_offset = np.array([[0, 1, 0],
                                       [-1, 0, 0],
                                       [0, 0, 1]])
 
 
-
-
         self.controller_offset = quaternion.from_rotation_matrix(controller_offset)
-
-
+        self.controller_offset_reset = False # whether we should reset the transform
 
         self.oculus_reader = OculusReader()
 
@@ -156,6 +139,46 @@ class Quest_Agent():
         if self.robot_interface is not None:
             self.set_robot_transform()
 
+    def approx_controller_offset(self):
+        """
+        Approximate a rotation matrix to its closest binary rotation matrix
+        for rotations around the Z-axis.
+
+        Parameters:
+        R (numpy.ndarray): A 3x3 rotation matrix.
+
+        Returns:
+        numpy.ndarray: The closest binary rotation matrix for Z-axis rotation.
+        """
+        R = quaternion.as_rotation_matrix(self.controller_offset)
+        # Define the binary rotation matrices around the Z-axis (90-degree increments)
+        binary_matrices = [
+            np.array([[1, 0, 0],
+                      [0, 1, 0],
+                      [0, 0, 1]]),  # 0-degree rotation (Identity)
+            np.array([[0, 1, 0],
+                      [-1, 0, 0],
+                      [0, 0, 1]]),  # 90-degree rotation
+            np.array([[-1, 0, 0],
+                      [0, -1, 0],
+                      [0, 0, 1]]),  # 180-degree rotation
+            np.array([[0, -1, 0],
+                      [1, 0, 0],
+                      [0, 0, 1]]),  # 270-degree rotation
+        ]
+
+        # Calculate the Frobenius norm distance to find the closest binary matrix
+        closest_matrix = None
+        min_distance = float('inf')
+
+        for binary_matrix in binary_matrices:
+            distance = np.linalg.norm(R - binary_matrix, 'fro')
+            if distance < min_distance:
+                min_distance = distance
+                closest_matrix = binary_matrix
+
+        self.controller_offset = quaternion.from_rotation_matrix(closest_matrix)
+
     def get_dummy_controller_state(self):
         with self.controller_state_lock:
             # self.grip_pressed = False
@@ -193,21 +216,42 @@ class Quest_Agent():
                         self.trigger_pressed = False
                         self.pos_delta = [0, 0, 0]
 
-                    # Grip
+                    # Grip, used for gripper control
                     if controller_state["Grip"]:
                         self.grip_pressed = True
                     else:
                         self.grip_pressed = False
 
-                    save_demo = False
+                    # Primary ('A') button, used to decide whether to save a demo
                     if controller_state["PrimaryButton"]:
                         save_demo = True
+                    else:
+                        save_demo = False
 
-                    delete_demo = False
+                    # Secondary ('B') button, use to delete the currently recording demo
                     if controller_state["SecondaryButton"]:
                         delete_demo = True
+                    else:
+                        delete_demo = False
 
-                    if self.trigger_pressed:
+                    if save_demo and delete_demo:
+                        # If both save and delete buttons are pressed, choose to save
+                        delete_demo = False
+
+                    # Joystick press, used for resetting controller transform
+                    if (controller_state["AxisClicked"] and controller_state[
+                        "AxisClicked"] != self.controller_offset_reset):
+                        print("Set controller offset orientation")
+                        print(f"original offset: {quaternion.as_rotation_matrix(self.controller_offset)}")
+                        ori = controller_state["Rotation"]
+                        self.controller_offset = np.quaternion(ori["w"], ori["x"], ori["y"], ori["z"])
+                        self.approx_controller_offset()
+                        print(f"updated offset: {quaternion.as_rotation_matrix(self.controller_offset)}")
+                        self.controller_offset_reset = controller_state["AxisClicked"]
+                    elif (controller_state["AxisClicked"] != self.controller_offset_reset):
+                        self.controller_offset_reset = controller_state["AxisClicked"]
+
+                    if self.trigger_pressed: # Teleop only works if the trigger is pressed
                         pos = controller_state["Position"]
                         ori = controller_state["Rotation"]
 
@@ -276,11 +320,7 @@ class Quest_Agent():
             self.prev_controller_state = dict(target_pose=target_pose, target_pos=current_pos.tolist(),
                                     target_ori=current_quat.tolist(), dpos=[0,0,0], gripper_act=[-1])
 
-        # print(f"Initialized robot transform: {self.ee_init_pos}. Rot: {self.ee_init_rot}")
 
-
-
-    ###Roboteleop functions needed for clients
     def reset_internal_state(self):
         self.trackpad_val = None
 
@@ -292,12 +332,6 @@ class Quest_Agent():
 
         self.engaged = False
 
-    def set_reset_state(self, state):
-        """
-        Set the internal reset variable used to send a reset signal to the server.
-        """
-        assert (state == 0 or state == 1)
-        self.reset_state = state
 
     def handle_task_completion(self):
         """
