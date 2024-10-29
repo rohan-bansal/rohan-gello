@@ -76,6 +76,11 @@ class Quest_Agent():
                                       [-1, 0, 0],
                                       [0, 0, 1]])
 
+        # Golden offset for Grey Robot with Quest 3
+        controller_offset = np.array([[1, 0, 0],
+                                      [0, 1, 0],
+                                      [0, 0, 1]])
+
 
         self.controller_offset = quaternion.from_rotation_matrix(controller_offset)
         self.controller_offset_reset = False # whether we should reset the transform
@@ -330,7 +335,6 @@ class Quest_Agent():
         self.prev_controller_state = None
         self.set_robot_transform()
         self.engaged = False
-
 
 
 
