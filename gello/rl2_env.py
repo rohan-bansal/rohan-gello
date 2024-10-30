@@ -68,22 +68,28 @@ class RobotEnv:
         """
         observations = {}
         for name, camera in self._camera_dict.items():
-            if camera.get_type() == "RealSense":
-                image, depth = camera.read()
-                observations[f"{name}_rgb"] = image
-                observations[f"{name}_image"] = image
+            if camera.type == "RealSense":
+                data = camera.read()
+                observations[f"{name}_rgb"] = data["rgb"]
+                observations[f"{name}_image"] = data["rgb"]
                 if self._save_depth_obs:
-                    observations[f"{name}_depth"] = depth
-            elif camera.get_type() == "Zed":
+                    observations[f"{name}_depth"] = data["depth"]
+
+            elif camera.type == "Zed":
                 data = camera.read()
                 observations[f"{name}_rgb_left"] = data["left_image"]
                 # Arbitrarily pick left stereo cam image as the "image" obs for the camera
                 observations[f"{name}_image"] = data["left_image"]
                 observations[f"{name}_rgb_right"] = data["right_image"]
-
                 if self._save_depth_obs:
                     observations[f"{name}_depth_left"] = data["left_depth"]
                     observations[f"{name}_depth_right"] = data["right_depth"]
+
+            elif camera.type == "Kinect":
+                data = camera.read()
+                observations[f"{name}_image"] = data['rgb']
+                if self._save_depth_obs:
+                    observations[f"{name}_depth"] = data["depth"]
             else:
                 raise Exception("Incorrect camera type set. Check camera!")
 

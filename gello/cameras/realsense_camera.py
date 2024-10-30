@@ -1,10 +1,13 @@
 import os
 import time
 from typing import List, Optional, Tuple
+import cv2
+
 
 import numpy as np
 
 from gello.cameras.camera import CameraDriver
+
 
 
 def get_device_ids() -> List[str]:
@@ -52,7 +55,7 @@ class RealSenseCamera(CameraDriver):
     def read(
         self,
         img_size: Optional[Tuple[int, int]] = None,  # farthest: float = 0.12
-    ) -> Tuple[np.ndarray, np.ndarray]:
+    ) -> dict:
         """Read a frame from the camera.
 
         Args:
@@ -63,7 +66,7 @@ class RealSenseCamera(CameraDriver):
             np.ndarray: The color image, shape=(H, W, 3)
             np.ndarray: The depth image, shape=(H, W, 1)
         """
-        import cv2
+
 
         frames = self._pipeline.wait_for_frames()
         color_frame = frames.get_color_frame()
@@ -85,9 +88,14 @@ class RealSenseCamera(CameraDriver):
         else:
             depth = depth[:, :, None]
 
-        return image, depth
+        # Return the data
+        data = {}
+        data["rgb"] = image
+        data["depth"] = depth
+        return data
 
-    def get_type(self):
+    @property
+    def type(self):
         return "RealSense"
 
 

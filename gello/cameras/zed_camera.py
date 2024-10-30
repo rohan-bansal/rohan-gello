@@ -8,8 +8,9 @@ import cv2
 from cv2 import COLOR_BGRA2BGR, COLOR_BGRA2RGB
 from copy import deepcopy
 import time
-
 import pyzed.sl as sl
+
+
 from gello.cameras.camera import CameraDriver
 
 # config = {'zed_resolution': sl.RESOLUTION.VGA, 'fps': 30, 'resize': True, 'resize_resolution': (128, 128)}
@@ -22,10 +23,12 @@ class ZedCamera(CameraDriver):
         """
 
         Args:
-            camera: instance of sl.Camera
+            cam_name: what to call this camera view
             config: dictionary containing camera config
         """
+
         # Setting some class vars
+
         # TODO: do we need a cam name?
         self.cam_name = cam_name
         self.serial_number = config['sn']
@@ -74,8 +77,6 @@ class ZedCamera(CameraDriver):
         self.camera_information = self._camera.get_camera_information()
         self.all_intrinsics = self.camera_information.camera_configuration.calibration_parameters
 
-        print()
-
     def read(
         self,
         img_size: Optional[Tuple[int, int]] = None,
@@ -97,6 +98,7 @@ class ZedCamera(CameraDriver):
         self._camera.retrieve_measure(self._left_depth, sl.MEASURE.DEPTH, resolution=self.resolution)
         self._camera.retrieve_measure(self._right_depth, sl.MEASURE.DEPTH_RIGHT, resolution=self.resolution)
 
+        # TODO: Zed returns images in BGRA, we convert them to RGB for Robomimic training, should this be a parameter?
         data['left_image'] = cv2.cvtColor(deepcopy(self._left_img.get_data()), COLOR_BGRA2RGB)
         data['right_image'] = cv2.cvtColor(deepcopy(self._right_img.get_data()), COLOR_BGRA2RGB)
         data['left_depth'] = deepcopy(self._left_depth.get_data())[:, :, None]
@@ -110,7 +112,8 @@ class ZedCamera(CameraDriver):
 
         return data
 
-    def get_type(self):
+    @property
+    def type(self):
         return "Zed"
 
     def close(self):

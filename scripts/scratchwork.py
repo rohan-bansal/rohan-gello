@@ -4,7 +4,7 @@ import h5py
 from collections import defaultdict
 import json
 
-demo_fn = "/media/aloha/Data/robomimic-v2/Demos/Droid_demos/Can_retriever/spatial_retrieved.hdf5"
+demo_fn = "/home/mbronars/nadun/teleop_testing/merged/test_source.hdf5"
 
 demo = nx.nxload(demo_fn)
 print(demo.tree)

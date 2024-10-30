@@ -13,28 +13,9 @@ import numpy as np
 from collections import defaultdict
 from PIL import Image
 
-
+# TODO: maybe RESIZE_SHAPE should be set elsewhere
 RESIZE_SHAPE = (128, 128)
 #RESIZE_SHAPE = (672, 376)
-
-#TODO get env_args from demos and not hardcoded
-# ENV_ARGS = {
-#         "env_name": "EnvRealPandaDeoxys",
-#         "type": 4,
-#         'lang': "pick bowl and place on plate",
-#         "env_kwargs": {
-#             'camera_names_to_sizes':
-#                 {'agentview': (128, 128), 'eye_in_hand': (128, 128), "shoulderview_left" : (128, 128), "shoulderview_right" : (128, 128)},
-#             'general_cfg_file': None,
-#             'control_freq': 20,
-#             'controller_type': 'OSC_POSE',
-#             'controller_cfg_file': None,
-#             'controller_cfg_dict': None,
-#             'use_depth_obs': False, 'state_freq': 100.0, 'control_timeout': 1.0,
-#             'has_gripper': True, 'use_visualizer': False,
-#             'gripper_type':'robotiq'
-#         }
-#     }
 
 
 def center_crop(im, t_h, t_w):

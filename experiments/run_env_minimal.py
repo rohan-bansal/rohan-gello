@@ -26,7 +26,7 @@ from gello.robots.robot import PrintRobot
 from gello.robots.panda_deoxys_simple import PandaRobot
 from gello.zmq_core.robot_node import ZMQClientRobot
 # from gello.cameras.zed_camera import ZedCamera
-from gello.cameras.realsense_camera import RealSenseCamera
+# from gello.cameras.realsense_camera import RealSenseCamera
 #TODO install pyzed and use it
 # import pyzed.sl as sl
 
@@ -86,18 +86,24 @@ def main(args):
 
     # TODO: correct the cam dict
     cam_dict = {}
-    cam_config_dict = None
+    cam_config_dict = {"agentview": {"sn" : "001039114912", "type": "Kinect"}}
 
     # TODO make the setting of the camera dict cleaner
 
     if cam_config_dict is not None:
         for cam in cam_config_dict:
-            # Camera dict is {"camera_name" : {"size" : (128, 128), "sn": int or str, type: "Zed" or "RealSense"}
-            cam_meta = cam_config_dict[cam]
-            if cam_meta["type"] == "Zed":
-                cam_dict[cam] = ZedCamera(cam, cam_meta)
-            elif cam_meta["type"] == "RealSense":
-                cam_dict[cam] = RealSenseCamera(device_id=cam_meta['sn'])
+            # cam_config_dict is {"camera_name" : {"sn": int or str, type: "Zed", "RealSense" or "Kinect" +
+            #                                                   camera-specific configs}
+            cam_config = cam_config_dict[cam]
+            if cam_config["type"] == "Zed":
+                from gello.cameras.zed_camera import ZedCamera
+                cam_dict[cam] = ZedCamera(cam, cam_config)
+            elif cam_config["type"] == "RealSense":
+                from  gello.cameras.realsense_camera import RealSenseCamera
+                cam_dict[cam] = RealSenseCamera(device_id=cam_config['sn'])
+            elif cam_config["type"] == "Kinect":
+                from gello.cameras.kinect_camera import KinectCamera
+                cam_dict[cam] = KinectCamera(cam, cam_config)
 
     # for cam in cameras:
     #     if cam.serial_number == args.shoulderview_left_sn:
@@ -119,24 +125,13 @@ def main(args):
         "type": 4,
         'lang': task_description,
         "env_kwargs": {
-            # 'camera_names_to_sizes':
-            #     {'shoulderview_left': (128, 128),
-            #      'shoulderview_right': (128, 128),
-            #      "left": (128, 128),
-            #      "right": (128, 128)},
-            # 'camera_type': args.camera_type,
-            # 'camera_names_to_sn': {"shoulderview_left": args.shoulderview_left_sn,
-            #                        "shoulderview_right": args.shoulderview_right_sn,
-            #                        "left": args.left_camera_sn,
-            #                        "right": args.right_camera_sn},
-
-            "camera_dict" : {'shoulderview_left': {'size' : (128, 128), 'sn' : args.shoulderview_left_sn, 'type': "Zed"},
-                             'shoulderview_right': {'size': (128, 128), 'sn': args.shoulderview_right_sn, 'type': "Zed"},
-                             'wrist' : {'size': (128, 128), 'sn': args.wrist_camera_sn, 'type': "Zed"},
+            # "camera_dict" : {'shoulderview_left': {'size' : (128, 128), 'sn' : args.shoulderview_left_sn, 'type': "Zed"},
+            #                  'shoulderview_right': {'size': (128, 128), 'sn': args.shoulderview_right_sn, 'type': "Zed"},
+            #                  'wrist' : {'size': (128, 128), 'sn': args.wrist_camera_sn, 'type': "Zed"},
                              # 'left': {'size': (128, 128), 'sn': args.left_camera_sn, 'type': "RealSense"},
                              # 'right': {'size': (128, 128), 'sn': args.right_camera_sn, 'type': "RealSense"},
-                             },
-            # "camera_dict" : {},
+                             # },
+            "camera_dict" : cam_config_dict,
             'general_cfg_file': None,
             'control_freq': 20,
             'controller_type': 'OSC_POSE',

@@ -25,6 +25,15 @@ class CameraDriver(Protocol):
             np.ndarray: The depth image.
         """
 
+    @property
+    def type(self):
+        """
+        # TODO: should this be an ENUM in camera.py?
+        Returns: the type of the camera
+
+        """
+
+
 
 class DummyCamera(CameraDriver):
     """A dummy camera for testing."""
