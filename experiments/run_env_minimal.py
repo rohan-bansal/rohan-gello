@@ -39,6 +39,12 @@ def print_color(*args, color=None, attrs=(), **kwargs):
     print(*args, **kwargs)
 
 
+def close_if_available(obj):
+    close = getattr(obj, "close", None)
+    if callable(close):
+        close()
+
+
 @dataclass
 class Args:
     agent: str = "quest_rl2"
@@ -52,10 +58,11 @@ class Args:
     shoulderview_left_sn: int = 20036094
     wrist_camera_sn: int = 18482824
     camera_type: str = "both" # can be 'Zed' or 'zmq' or 'RealSense' or 'both'
-    save_depth_obs: bool = False
+    save_depth_obs: bool = True
     hostname: str = "127.0.0.1"
     robot_type: str = None  # only needed for quest agent or spacemouse agent
     hz: int = 100
+    quest_orientation_gain: float = 0.3
     start_joints: Optional[Tuple[float, ...]] = None
     robot_controller: str = "osc_pose" # "joint_impedance" ## make sure this matches with the spun-up robot node
 
@@ -63,11 +70,11 @@ class Args:
     save_pkl: bool = False # use_save_interface: bool = False
     save_hdf5: bool = True
     # data_dir: str = "/media/aloha/Data/robomimic-v2/Demos/Retriever"  # provide save dir here
-    data_dir: str = "/home/mbronars/nadun/teleop_testing"  # provide save dir here
+    data_dir: str = "/home/rohan/dev/data_collection/testing"  # provide save dir here
     task: str = None
     # Dont change below
     bimanual: bool = False
-    verbose: bool = False
+    verbose: bool = True
 
 
 
@@ -86,7 +93,7 @@ def main(args):
 
     # TODO: correct the cam dict
     cam_dict = {}
-    cam_config_dict = {"agentview": {"sn" : "001039114912", "type": "Kinect"}}
+    cam_config_dict = {"agentview": {"sn" : "327122072658", "type": "RealSense"}, "wrist": {"sn" : "244222077552", "type": "RealSense"}}
 
     # TODO make the setting of the camera dict cleaner
 
@@ -113,7 +120,7 @@ def main(args):
     #     elif cam.serial_number == args.wrist_camera_sn:
     #         cam_dict["wrist"] = ZedCamera(cam)
 
-    robot_client = PandaRobot("OSC_POSE", gripper_type="robotiq")
+    robot_client = PandaRobot("OSC_POSE", gripper_type="franka")
     env = RobotEnv(robot_client, control_rate_hz=args.hz, camera_dict=cam_dict, save_depth_obs=args.save_depth_obs)
 
     task_description = input("Enter description of the task: ")
@@ -137,9 +144,9 @@ def main(args):
             'controller_type': 'OSC_POSE',
             'controller_cfg_file': None,
             'controller_cfg_dict': None,
-            'use_depth_obs': False, 'state_freq': 100.0, 'control_timeout': 1.0,
+            'use_depth_obs': args.save_depth_obs, 'state_freq': 100.0, 'control_timeout': 1.0,
             'has_gripper': True, 'use_visualizer': False,
-            'gripper_type': 'robotiq',
+            'gripper_type': robot_client.gripper_type,
             'reset_joint_positions': env.robot().reset_joint_positions
         }
     }
@@ -177,7 +184,11 @@ def main(args):
         elif args.agent == "quest_rl2":
             from gello.agents.quest_rl2_agent import Quest_Agent
 
-            agent = Quest_Agent(robot_interface=robot_client.robot_interface)
+            agent = Quest_Agent(
+                robot_interface=robot_client.robot_interface,
+                debug=args.verbose,
+                orientation_gain=args.quest_orientation_gain,
+            )
         elif args.agent == "spacemouse":
             from gello.agents.spacemouse_agent import SpacemouseAgent
 
@@ -187,26 +198,30 @@ def main(args):
         else:
             raise ValueError("Invalid agent name")
 
-    # going to start position
-    print("Going to start position")
-    robot_client.reset()
+    try:
+        # going to start position
+        print("Going to start position")
+        robot_client.reset()
 
-    if args.save_pkl or args.save_hdf5:  # args.use_save_interface:
-        from gello.data_utils.demo_collection_screen import Screen
-        screen = Screen()
+        if args.save_pkl or args.save_hdf5:  # args.use_save_interface:
+            from gello.data_utils.demo_collection_screen import Screen
+            screen = Screen()
 
-    print_color("\nStart 🚀🚀🚀", color="green", attrs=("bold",))
+        print_color("\nStart 🚀🚀🚀", color="green", attrs=("bold",))
 
-    curr_time = time.time()
+        curr_time = time.time()
 
-    # TODO: make this a proper state machine and use the screen to display state machine
-    # state can be [idle, start, recording, stop, delete]
-    state = "idle"
+        # TODO: make this a proper state machine and use the screen to display state machine
+        # state can be [idle, start, recording, stop, delete]
+        state = "idle"
 
-    # Create a data collector
-    if args.save_hdf5:
-        from gello.data_utils.data_collector import DataCollector
-        data_collector = DataCollector(data_save_dir)
+        # Create a data collector
+        if args.save_hdf5:
+            from gello.data_utils.data_collector import DataCollector
+            data_collector = DataCollector(data_save_dir)
+    except BaseException:
+        close_if_available(agent)
+        raise
 
     try:
         obs = env.get_obs()
@@ -319,6 +334,8 @@ def main(args):
     except KeyboardInterrupt as e:
         print("Caught Ctrl+C,  save loop")
         env.close()
+    finally:
+        close_if_available(agent)
 
 
 

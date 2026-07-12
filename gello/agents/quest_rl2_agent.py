@@ -55,46 +55,87 @@ class GraspCommand():
 
 
 class Quest_Agent():
-    def __init__(self, robot_interface=None, debug=False):
+    OCULUS_INPUT_TIMEOUT_S = 0.5
+    OCULUS_DEBUG_INTERVAL_S = 0.5
+    # Oculus head coordinates are +X right, +Y up, and -Z forward. For an
+    # operator aligned with the Panda, map those directions to Panda -Y, +Z,
+    # and +X respectively.
+    RAIL_QUEST_TO_PANDA = np.array(
+        [
+            [0.0, 0.0, -1.0],
+            [-1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+        ]
+    )
+    # The RAIL APK emits OpenXR grip orientation after post-multiplying the
+    # controller's pointing frame by +60 degrees about local X. Conjugating
+    # grip-local deltas by this matrix restores intuitive pointer-local
+    # roll/pitch/yaw before applying them to the Panda tool frame.
+    RAIL_GRIP_TO_POINTER_AXES = Rotation.from_euler(
+        "x", 60.0, degrees=True
+    ).as_matrix()
+
+    def __init__(
+        self, robot_interface=None, debug=False, orientation_gain=0.3
+    ):
         # TODO maybe find a way to not need the robot interface passed into client
 
         self.robot_interface = robot_interface
 
         self.debug = debug
-
-        # Define reference frames and transforms
-
-        # TODO: we don't need these anymore
-        # Golden Controller offset for Franka in RL2
-        controller_offset = np.array([[0, -1, 0],
-                                      [1, 0, 0],
-                                      [0, 0, 1]])
-
-        # Golden Controller offset for Franka in kitchen
-
-        controller_offset = np.array([[0, 1, 0],
-                                      [-1, 0, 0],
-                                      [0, 0, 1]])
-
-        # Golden offset for Grey Robot with Quest 3
-        controller_offset = np.array([[1, 0, 0],
-                                      [0, 1, 0],
-                                      [0, 0, 1]])
-
-
-        self.controller_offset = quaternion.from_rotation_matrix(controller_offset)
-        self.controller_offset_reset = False # whether we should reset the transform
+        self.orientation_gain = float(orientation_gain)
+        if (
+            not np.isfinite(self.orientation_gain)
+            or not 0.0 <= self.orientation_gain <= 1.0
+        ):
+            raise ValueError("orientation_gain must be finite and in [0, 1]")
 
         self.oculus_reader = OculusReader()
+        # The legacy GTRI API already returned remapped controller coordinates.
+        # The RAIL matrix API returns raw Oculus head coordinates and needs the
+        # explicit basis conversion above.
+        uses_rail_matrix_api = not callable(
+            getattr(self.oculus_reader, "get_controller_inputs", None)
+        )
+        controller_to_panda = (
+            self.RAIL_QUEST_TO_PANDA if uses_rail_matrix_api else np.eye(3)
+        )
+        orientation_axes_to_tool = (
+            self.RAIL_GRIP_TO_POINTER_AXES
+            if uses_rail_matrix_api
+            else np.eye(3)
+        )
+        self.controller_offset = quaternion.from_rotation_matrix(
+            controller_to_panda
+        )
+        self.orientation_axes_to_tool = quaternion.from_rotation_matrix(
+            orientation_axes_to_tool
+        )
+        self.controller_offset_reset = False # whether we should reset the transform
 
-        # (pos, ori)
-        self.grip_pressed = False  # this can be used to control engage
+        self._last_oculus_pose_data = None
+        self._last_oculus_button_data = None
+        self._last_oculus_frame_time = None
+        self._last_oculus_debug_time = 0.0
+
+        if self.debug:
+            print(
+                "[Quest debug] controls: right index trigger=engage/start demo; "
+                "right side grip=analog gripper; right joystick click="
+                f"pose re-anchor; orientation=tool-local at "
+                f"{self.orientation_gain:.2f} gain.",
+                flush=True,
+            )
+
+        # The index trigger is the pose-control/demo clutch. The side grip is
+        # retained as a continuous [0, 1] gripper command.
+        self.trigger_pressed = False
+        self.grip_value = 0.0
 
         self.pos_delta = [0, 0, 0]
         self.last_pos = None
 
         # TODO these variables below can perhaps be made local variables and not class variables
-        self.trigger_pressed = False
         self.initialize_pose = True
 
         self.grasp_command = GraspCommand()
@@ -144,66 +185,312 @@ class Quest_Agent():
         if self.robot_interface is not None:
             self.set_robot_transform()
 
-    def approx_controller_offset(self):
-        """
-        Approximate a rotation matrix to its closest binary rotation matrix
-        for rotations around the Z-axis.
+    @staticmethod
+    def _input_active(value):
+        """Convert digital or single-axis Oculus inputs to a boolean."""
+        if isinstance(value, (tuple, list, np.ndarray)):
+            return len(value) > 0 and float(value[0]) > 0.5
+        return bool(value)
 
-        Parameters:
-        R (numpy.ndarray): A 3x3 rotation matrix.
+    @staticmethod
+    def _input_value(value):
+        """Convert an Oculus analog input to a clamped scalar in [0, 1]."""
+        if isinstance(value, (tuple, list, np.ndarray)):
+            if len(value) == 0:
+                return 0.0
+            value = value[0]
+        value = float(value)
+        if not np.isfinite(value):
+            return 0.0
+        return float(np.clip(value, 0.0, 1.0))
 
-        Returns:
-        numpy.ndarray: The closest binary rotation matrix for Z-axis rotation.
-        """
-        R = quaternion.as_rotation_matrix(self.controller_offset)
-        # Define the binary rotation matrices around the Z-axis (90-degree increments)
-        binary_matrices = [
-            np.array([[1, 0, 0],
-                      [0, 1, 0],
-                      [0, 0, 1]]),  # 0-degree rotation (Identity)
-            np.array([[0, 1, 0],
-                      [-1, 0, 0],
-                      [0, 0, 1]]),  # 90-degree rotation
-            np.array([[-1, 0, 0],
-                      [0, -1, 0],
-                      [0, 0, 1]]),  # 180-degree rotation
-            np.array([[0, -1, 0],
-                      [1, 0, 0],
-                      [0, 0, 1]]),  # 270-degree rotation
-        ]
+    @staticmethod
+    def _grip_to_gripper_action(grip_value):
+        """Map side-grip squeeze to normalized closedness: -1=open, 1=closed."""
+        return float(2.0 * np.clip(float(grip_value), 0.0, 1.0) - 1.0)
 
-        # Calculate the Frobenius norm distance to find the closest binary matrix
-        closest_matrix = None
-        min_distance = float('inf')
+    @staticmethod
+    def _scale_rotation_delta(rotation_delta, gain):
+        """Scale a quaternion rotation along its shortest rotation vector."""
+        quat_wxyz = quaternion.as_float_array(rotation_delta)
+        quat_xyzw = quat_wxyz[[1, 2, 3, 0]]
+        rotvec = Rotation.from_quat(quat_xyzw).as_rotvec() * gain
+        scaled_xyzw = Rotation.from_rotvec(rotvec).as_quat()
+        return np.quaternion(
+            scaled_xyzw[3],
+            scaled_xyzw[0],
+            scaled_xyzw[1],
+            scaled_xyzw[2],
+        )
 
-        for binary_matrix in binary_matrices:
-            distance = np.linalg.norm(R - binary_matrix, 'fro')
-            if distance < min_distance:
-                min_distance = distance
-                closest_matrix = binary_matrix
+    @staticmethod
+    def _is_valid_pose_matrix(pose):
+        """Reject untracked Oculus placeholder poses before quaternion conversion."""
+        try:
+            pose = np.asarray(pose, dtype=float)
+        except (TypeError, ValueError):
+            return False
+        if pose.shape != (4, 4) or not np.all(np.isfinite(pose)):
+            return False
+        if not np.allclose(pose[3], [0.0, 0.0, 0.0, 1.0], atol=1e-3):
+            return False
 
-        self.controller_offset = quaternion.from_rotation_matrix(closest_matrix)
+        rotation = pose[:3, :3]
+        return bool(
+            np.allclose(rotation.T @ rotation, np.eye(3), atol=1e-3)
+            and np.isclose(np.linalg.det(rotation), 1.0, atol=1e-3)
+        )
+
+    def _debug_oculus_inputs(
+        self, pose_data=None, button_data=None, controllers=None, stale=False
+    ):
+        if not getattr(self, "debug", False):
+            return
+
+        now = time.monotonic()
+        if now - self._last_oculus_debug_time < self.OCULUS_DEBUG_INTERVAL_S:
+            return
+        self._last_oculus_debug_time = now
+
+        pose_keys = sorted(pose_data) if isinstance(pose_data, dict) else None
+        raw_right = None
+        if isinstance(button_data, dict):
+            raw_right = {
+                key: button_data.get(key, "<missing>")
+                for key in (
+                    "RJ",
+                    "rightJS",
+                    "RTr",
+                    "rightTrig",
+                    "RG",
+                    "rightGrip",
+                    "A",
+                    "B",
+                )
+            }
+
+        mapped_right = None
+        if isinstance(controllers, dict) and "RightController" in controllers:
+            right_controller = controllers["RightController"]
+            mapped_right = {
+                key: right_controller.get(key)
+                for key in (
+                    "AxisClicked",
+                    "Trigger",
+                    "TriggerValue",
+                    "Grip",
+                    "GripValue",
+                    "PrimaryButton",
+                    "SecondaryButton",
+                )
+            }
+
+        right_button_keys = {
+            "A",
+            "B",
+            "RTr",
+            "RG",
+            "RJ",
+            "rightTrig",
+            "rightGrip",
+            "rightJS",
+        }
+        if stale:
+            status = "STALE_CONTROLLER_DATA"
+        elif isinstance(pose_data, dict) and isinstance(button_data, dict):
+            if not pose_data and not button_data:
+                status = "NO_CONTROLLER_DATA (wake/check tracking for right controller)"
+            elif right_button_keys.intersection(button_data) and "r" not in pose_data:
+                status = "RIGHT_POSE_MISSING (right buttons arrived without a pose)"
+            elif "r" in pose_data and not self._is_valid_pose_matrix(
+                pose_data["r"]
+            ):
+                status = "RIGHT_POSE_INVALID (waiting for right-controller tracking)"
+            else:
+                status = "fresh"
+        else:
+            status = "fresh"
+        print(
+            f"[Quest debug] {status} poses={pose_keys} "
+            f"raw_right={raw_right} mapped_right={mapped_right}",
+            flush=True,
+        )
+
+    def _get_controller_inputs(self):
+        """Read either the GTRI or rail/jborbik OculusReader API."""
+        get_controller_inputs = getattr(
+            self.oculus_reader, "get_controller_inputs", None
+        )
+        if callable(get_controller_inputs):
+            controllers = get_controller_inputs()
+            self._debug_oculus_inputs(controllers=controllers)
+            return controllers
+
+        get_transforms = getattr(
+            self.oculus_reader, "get_transformations_and_buttons", None
+        )
+        if not callable(get_transforms):
+            raise AttributeError(
+                "Unsupported OculusReader: expected get_controller_inputs() or "
+                "get_transformations_and_buttons()."
+            )
+
+        pose_data, button_data = get_transforms()
+        if not isinstance(pose_data, dict) or not isinstance(button_data, dict):
+            return {}
+
+        now = time.monotonic()
+        if (
+            pose_data is not getattr(self, "_last_oculus_pose_data", None)
+            or button_data is not getattr(self, "_last_oculus_button_data", None)
+        ):
+            self._last_oculus_pose_data = pose_data
+            self._last_oculus_button_data = button_data
+            self._last_oculus_frame_time = now
+        elif (
+            self._last_oculus_frame_time is None
+            or now - self._last_oculus_frame_time > self.OCULUS_INPUT_TIMEOUT_S
+        ):
+            self._debug_oculus_inputs(
+                pose_data=pose_data, button_data=button_data, stale=True
+            )
+            return {}
+
+        controllers = {}
+        mappings = (
+            (
+                "r",
+                "RightController",
+                "RTr",
+                "rightTrig",
+                "RG",
+                "rightGrip",
+                "A",
+                "B",
+                "RJ",
+                ("A", "B", "RTr", "RG", "rightTrig", "rightGrip", "rightJS"),
+            ),
+            (
+                "l",
+                "LeftController",
+                "LTr",
+                "leftTrig",
+                "LG",
+                "leftGrip",
+                "X",
+                "Y",
+                "LJ",
+                ("X", "Y", "LTr", "LG", "leftTrig", "leftGrip", "leftJS"),
+            ),
+        )
+
+        for (
+            pose_key,
+            controller_name,
+            trigger_key,
+            analog_trigger_key,
+            grip_key,
+            analog_grip_key,
+            primary_key,
+            secondary_key,
+            axis_clicked_key,
+            availability_keys,
+        ) in mappings:
+            # Require side-specific inputs. Some APK versions still emit a
+            # placeholder pose for an untracked hand, which is rejected below.
+            if pose_key not in pose_data or not any(
+                key in button_data for key in availability_keys
+            ):
+                continue
+
+            raw_pose = pose_data[pose_key]
+            if not self._is_valid_pose_matrix(raw_pose):
+                continue
+            pose = np.asarray(raw_pose, dtype=float)
+
+            try:
+                quat_xyzw = Rotation.from_matrix(pose[:3, :3]).as_quat()
+            except ValueError:
+                # Stay fail-safe if SciPy applies stricter validation than the
+                # checks above in a future release.
+                continue
+            trigger_value = self._input_value(
+                button_data.get(
+                    analog_trigger_key,
+                    button_data.get(trigger_key, False),
+                )
+            )
+            grip_value = self._input_value(
+                button_data.get(
+                    analog_grip_key,
+                    button_data.get(grip_key, False),
+                )
+            )
+            controllers[controller_name] = {
+                "IsTracked": 1,
+                "Trigger": self._input_active(button_data.get(trigger_key, False))
+                or trigger_value > 0.5,
+                "TriggerValue": trigger_value,
+                "Grip": self._input_active(button_data.get(grip_key, False))
+                or grip_value > 0.5,
+                "GripValue": grip_value,
+                "PrimaryButton": self._input_active(
+                    button_data.get(primary_key, False)
+                ),
+                "SecondaryButton": self._input_active(
+                    button_data.get(secondary_key, False)
+                ),
+                "AxisClicked": self._input_active(
+                    button_data.get(axis_clicked_key, False)
+                ),
+                "Position": {
+                    "x": float(pose[0, 3]),
+                    "y": float(pose[1, 3]),
+                    "z": float(pose[2, 3]),
+                },
+                "Rotation": {
+                    "x": float(quat_xyzw[0]),
+                    "y": float(quat_xyzw[1]),
+                    "z": float(quat_xyzw[2]),
+                    "w": float(quat_xyzw[3]),
+                },
+            }
+
+        self._debug_oculus_inputs(
+            pose_data=pose_data,
+            button_data=button_data,
+            controllers=controllers,
+        )
+        return controllers
 
     def get_dummy_controller_state(self):
         with self.controller_state_lock:
-            # self.grip_pressed = False
-            # self.trigger_pressed = False
-            controllers = self.oculus_reader.get_controller_inputs()
+            controllers = self._get_controller_inputs()
 
-            while not controllers:  # busy wait for the headset to wake up
+            while "RightController" not in controllers:
+                # Require a fresh right-controller frame before re-engaging.
+                self.trigger_pressed = False
+                self.grip_value = 0.0
+                self.controller_offset_reset = False
+                self.engaged = False
+                self.initialize_pose = True
                 time.sleep(0.001)
-                controllers = self.oculus_reader.get_controller_inputs()
+                controllers = self._get_controller_inputs()
         return controllers
 
     def get_controller_state(self):
         with self.controller_state_lock:
-            # self.grip_pressed = False
-            # self.trigger_pressed = False
-            controllers = self.oculus_reader.get_controller_inputs()
+            controllers = self._get_controller_inputs()
 
-            while not controllers:  # busy wait for the headset to wake up
+            while "RightController" not in controllers:
+                # A disconnect or stale frame must release the teleop clutch.
+                self.trigger_pressed = False
+                self.grip_value = 0.0
+                self.controller_offset_reset = False
+                self.engaged = False
+                self.initialize_pose = True
                 time.sleep(0.001)
-                controllers = self.oculus_reader.get_controller_inputs()
+                controllers = self._get_controller_inputs()
 
             for controller in controllers:
                 # TODO: for now, we ignore the left controller, however this needs to be changed in the future,
@@ -212,7 +499,7 @@ class Quest_Agent():
                     continue
                 controller_state = controllers[controller]
                 if controller_state["IsTracked"] == 1:
-                    # Trigger
+                    # The index trigger is the pose-control/demo clutch.
                     if controller_state["Trigger"]:
                         if not self.trigger_pressed:
                             self.initialize_pose = True
@@ -221,11 +508,14 @@ class Quest_Agent():
                         self.trigger_pressed = False
                         self.pos_delta = [0, 0, 0]
 
-                    # Grip, used for gripper control
-                    if controller_state["Grip"]:
-                        self.grip_pressed = True
-                    else:
-                        self.grip_pressed = False
+                    # Preserve the side grip's analog value for continuous
+                    # gripper width. Legacy readers may only provide a boolean.
+                    self.grip_value = self._input_value(
+                        controller_state.get(
+                            "GripValue",
+                            controller_state.get("Grip", False),
+                        )
+                    )
 
                     # Primary ('A') button, used to decide whether to save a demo
                     if controller_state["PrimaryButton"]:
@@ -243,18 +533,25 @@ class Quest_Agent():
                         # If both save and delete buttons are pressed, choose to save
                         delete_demo = False
 
-                    # Joystick press, used for resetting controller transform
-                    if (controller_state["AxisClicked"] and controller_state[
-                        "AxisClicked"] != self.controller_offset_reset):
-                        print("Set controller offset orientation")
-                        print(f"original offset: {quaternion.as_rotation_matrix(self.controller_offset)}")
-                        ori = controller_state["Rotation"]
-                        self.controller_offset = np.quaternion(ori["w"], ori["x"], ori["y"], ori["z"])
-                        self.approx_controller_offset()
-                        print(f"updated offset: {quaternion.as_rotation_matrix(self.controller_offset)}")
-                        self.controller_offset_reset = controller_state["AxisClicked"]
-                    elif (controller_state["AxisClicked"] != self.controller_offset_reset):
-                        self.controller_offset_reset = controller_state["AxisClicked"]
+                    # Re-anchor controller and robot poses without changing the
+                    # fixed Quest-to-Panda coordinate conversion.
+                    axis_clicked = controller_state["AxisClicked"]
+                    if axis_clicked and not self.controller_offset_reset:
+                        print("Right joystick clicked: re-anchor controller pose")
+                        print(
+                            "Controller-to-Panda translation transform:\n"
+                            f"{quaternion.as_rotation_matrix(self.controller_offset)}"
+                        )
+                        print(
+                            "Orientation mode: tool-local, "
+                            f"gain={self.orientation_gain:.2f}"
+                        )
+                        print(
+                            "Controller-local to tool-local orientation axes:\n"
+                            f"{quaternion.as_rotation_matrix(self.orientation_axes_to_tool)}"
+                        )
+                        self.initialize_pose = True
+                    self.controller_offset_reset = axis_clicked
 
                     if self.trigger_pressed: # Teleop only works if the trigger is pressed
                         pos = controller_state["Position"]
@@ -264,8 +561,9 @@ class Quest_Agent():
 
                             self.controller_init_pos = np.array([pos["x"], pos["y"], pos["z"]])
 
-                            self.controller_init_rot = self.controller_offset * \
-                                                       np.quaternion(ori["w"], ori["x"], ori["y"], ori["z"])
+                            self.controller_init_rot = np.quaternion(
+                                ori["w"], ori["x"], ori["y"], ori["z"]
+                            )
 
                             self.set_robot_transform()
 
@@ -279,12 +577,31 @@ class Quest_Agent():
                                      quaternion.as_rotation_matrix(self.controller_offset) @ (
                                              controller_curr_pos - self.controller_init_pos)
 
-                        self.controller_curr_rot = self.controller_offset * np.quaternion(ori["w"], ori["x"], ori["y"],
-                                                                                          ori["z"])
+                        self.controller_curr_rot = np.quaternion(
+                            ori["w"], ori["x"], ori["y"], ori["z"]
+                        )
 
-                        rot_controller_delta = self.controller_curr_rot * self.controller_init_rot.inverse()
+                        # Express controller motion about its own clutch-time
+                        # axes, then apply the same local-axis rotation to the
+                        # Panda tool frame. This keeps controller roll/pitch/yaw
+                        # mapped to gripper roll/pitch/yaw regardless of their
+                        # starting attitudes in the room.
+                        rot_controller_delta = (
+                            self.controller_init_rot.inverse()
+                            * self.controller_curr_rot
+                        )
+                        rot_controller_delta = (
+                            self.orientation_axes_to_tool
+                            * rot_controller_delta
+                            * self.orientation_axes_to_tool.inverse()
+                        )
+                        rot_controller_delta = self._scale_rotation_delta(
+                            rot_controller_delta, self.orientation_gain
+                        )
 
-                        target_ori = quaternion.as_float_array(rot_controller_delta * self.ee_init_rot).tolist() # This is (w,x,y,z)
+                        target_ori = quaternion.as_float_array(
+                            self.ee_init_rot * rot_controller_delta
+                        ).tolist() # This is (w,x,y,z)
 
                         # Changing to (x,y,z,w)
                         target_ori = [target_ori[1], target_ori[2], target_ori[3], target_ori[0]]
@@ -292,10 +609,9 @@ class Quest_Agent():
                         target_pose = target_pos.tolist() + target_ori
                         dpos = controller_curr_pos - self.controller_init_pos
 
-                        if self.grip_pressed:
-                            gripper_act = [1]
-                        else:
-                            gripper_act = [-1]
+                        gripper_act = [
+                            self._grip_to_gripper_action(self.grip_value)
+                        ]
 
                         self.engaged = True
                         controller_state = dict(target_pose=target_pose, target_pos=target_pos,
@@ -305,6 +621,9 @@ class Quest_Agent():
                         return controller_state
                     else:
                         self.engaged = False
+                        self.prev_controller_state['gripper_act'] = [
+                            self._grip_to_gripper_action(self.grip_value)
+                        ]
                         self.prev_controller_state['engaged'] = self.engaged
                         self.prev_controller_state['save_demo'] = save_demo
                         self.prev_controller_state['delete_demo'] = delete_demo
@@ -330,11 +649,18 @@ class Quest_Agent():
         self.trackpad_val = None
 
         self.trigger_pressed = False
+        self.grip_value = 0.0
         self.initialize_pose = True
+        self.controller_offset_reset = False
 
         self.prev_controller_state = None
         self.set_robot_transform()
         self.engaged = False
+
+    def close(self):
+        stop = getattr(self.oculus_reader, "stop", None)
+        if callable(stop):
+            stop()
 
 
 

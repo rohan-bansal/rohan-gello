@@ -10,7 +10,7 @@ import numpy as np
 
 
 from gello.robots.robot import Robot
-from gello.pymodbus_robotiq.robotiq_2f_gripper import Robotiq2FingerGripper
+# from gello.pymodbus_robotiq.robotiq_2f_gripper import Robotiq2FingerGripper
 
 import deoxys
 from deoxys.utils import YamlConfig, transform_utils
@@ -154,6 +154,19 @@ class PandaRobot(Robot):
         """
         return 8
 
+    @staticmethod
+    def _normalized_gripper_to_franka_action(gripper_action: float) -> float:
+        """Convert [-1, 1] closedness to Deoxys's [-1, 0] width command.
+
+        Deoxys interprets a negative value by opening to
+        ``0.08 * abs(value)`` meters and interprets zero as a force grasp.
+        """
+        gripper_action = float(gripper_action)
+        if not np.isfinite(gripper_action):
+            raise ValueError("gripper_action must be finite")
+        gripper_action = float(np.clip(gripper_action, -1.0, 1.0))
+        return -0.5 * (1.0 - gripper_action)
+
     def get_joint_state(self) -> np.ndarray:
         """Get the current state of the leader robot.
 
@@ -267,9 +280,13 @@ class PandaRobot(Robot):
 
             # Call interface to command robot
             if self.gripper_type == "franka":
+                control_action = np.asarray(action, dtype=float).copy()
+                control_action[-1] = self._normalized_gripper_to_franka_action(
+                    gripper_act
+                )
                 self.robot_interface.control(
                     controller_type=self.controller_type,
-                    action=action,
+                    action=control_action,
                     controller_cfg=self.controller_cfg
                 )
             elif self.gripper_type == "robotiq":
