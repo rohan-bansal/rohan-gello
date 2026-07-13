@@ -1,4 +1,5 @@
 import inspect
+import threading
 import unittest
 
 import numpy as np
@@ -213,6 +214,70 @@ class QuestRL2TransformTest(unittest.TestCase):
             "headset_yaw_degrees"
         ].default
         self.assertEqual(default, 0.0)
+
+    def test_index_trigger_maps_to_limited_gripper_action(self):
+        expected_actions = {
+            0.0: -1.0,
+            0.5: -0.3,
+            1.0: 0.4,
+        }
+        for trigger_value, expected_action in expected_actions.items():
+            with self.subTest(trigger_value=trigger_value):
+                self.assertAlmostEqual(
+                    Quest_Agent._trigger_to_gripper_action(trigger_value),
+                    expected_action,
+                )
+
+    def test_index_trigger_gripper_action_clamps_input(self):
+        self.assertEqual(Quest_Agent._trigger_to_gripper_action(-1.0), -1.0)
+        self.assertAlmostEqual(
+            Quest_Agent._trigger_to_gripper_action(2.0), 0.4
+        )
+
+    def test_side_grip_engages_and_index_trigger_controls_gripper(self):
+        agent = Quest_Agent.__new__(Quest_Agent)
+        agent.controller_state_lock = threading.Lock()
+        agent.grip_pressed = False
+        agent.trigger_value = 0.0
+        agent.controller_offset_reset = False
+        agent.engaged = False
+        agent.initialize_pose = True
+        agent.pos_delta = [0.0, 0.0, 0.0]
+        agent.prev_controller_state = None
+        agent.translation_gain = 1.0
+        agent.orientation_gain = 1.0
+        agent.headset_yaw_degrees = 0.0
+        agent.controller_offset = np.quaternion(1.0, 0.0, 0.0, 0.0)
+        agent.orientation_axes_to_robot = np.quaternion(1.0, 0.0, 0.0, 0.0)
+        agent.debug = False
+        agent.robot_interface = type(
+            "FakeRobotInterface", (), {"last_eef_pose": np.eye(4)}
+        )()
+
+        right_controller = {
+            "IsTracked": 1,
+            "Grip": True,
+            "Trigger": False,
+            "TriggerValue": 1.0,
+            "PrimaryButton": False,
+            "SecondaryButton": False,
+            "AxisClicked": False,
+            "Position": {"x": 0.0, "y": 0.0, "z": 0.0},
+            "Rotation": {"x": 0.0, "y": 0.0, "z": 0.0, "w": 1.0},
+        }
+        agent._get_controller_inputs = lambda: {
+            "RightController": right_controller
+        }
+
+        engaged_state = agent.get_controller_state()
+        self.assertTrue(engaged_state["engaged"])
+        self.assertAlmostEqual(engaged_state["gripper_act"][0], 0.4)
+
+        right_controller["Grip"] = False
+        right_controller["TriggerValue"] = 0.5
+        released_state = agent.get_controller_state()
+        self.assertFalse(released_state["engaged"])
+        self.assertAlmostEqual(released_state["gripper_act"][0], -0.3)
 
 
 if __name__ == "__main__":
