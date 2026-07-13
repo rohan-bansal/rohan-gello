@@ -215,30 +215,29 @@ class QuestRL2TransformTest(unittest.TestCase):
         ].default
         self.assertEqual(default, 0.0)
 
-    def test_index_trigger_maps_to_limited_gripper_action(self):
-        expected_actions = {
-            0.0: -1.0,
-            0.5: -0.3,
-            1.0: 0.4,
-        }
-        for trigger_value, expected_action in expected_actions.items():
-            with self.subTest(trigger_value=trigger_value):
-                self.assertAlmostEqual(
-                    Quest_Agent._trigger_to_gripper_action(trigger_value),
-                    expected_action,
-                )
-
-    def test_index_trigger_gripper_action_clamps_input(self):
-        self.assertEqual(Quest_Agent._trigger_to_gripper_action(-1.0), -1.0)
-        self.assertAlmostEqual(
-            Quest_Agent._trigger_to_gripper_action(2.0), 0.4
+    def test_index_trigger_maps_to_binary_gripper_action(self):
+        self.assertEqual(
+            Quest_Agent._trigger_to_gripper_action(False), -1.0
         )
+        self.assertAlmostEqual(
+            Quest_Agent._trigger_to_gripper_action(True), 0.33
+        )
+        self.assertAlmostEqual(
+            Quest_Agent._trigger_to_gripper_action(True, 0.7), 0.7
+        )
+
+    def test_gripper_close_percentage_is_validated(self):
+        for value in (-0.1, 1.1, np.nan):
+            with self.subTest(value=value):
+                with self.assertRaisesRegex(ValueError, r"in \[0, 1\]"):
+                    Quest_Agent._trigger_to_gripper_action(True, value)
 
     def test_side_grip_engages_and_index_trigger_controls_gripper(self):
         agent = Quest_Agent.__new__(Quest_Agent)
         agent.controller_state_lock = threading.Lock()
         agent.grip_pressed = False
-        agent.trigger_value = 0.0
+        agent.trigger_pressed = False
+        agent.gripper_close_percentage = 0.33
         agent.controller_offset_reset = False
         agent.engaged = False
         agent.initialize_pose = True
@@ -257,7 +256,7 @@ class QuestRL2TransformTest(unittest.TestCase):
         right_controller = {
             "IsTracked": 1,
             "Grip": True,
-            "Trigger": False,
+            "Trigger": True,
             "TriggerValue": 1.0,
             "PrimaryButton": False,
             "SecondaryButton": False,
@@ -271,13 +270,32 @@ class QuestRL2TransformTest(unittest.TestCase):
 
         engaged_state = agent.get_controller_state()
         self.assertTrue(engaged_state["engaged"])
-        self.assertAlmostEqual(engaged_state["gripper_act"][0], 0.4)
+        self.assertAlmostEqual(engaged_state["gripper_act"][0], 0.33)
 
         right_controller["Grip"] = False
-        right_controller["TriggerValue"] = 0.5
+        right_controller["Trigger"] = False
+        # Analog travel is deliberately ignored now.
+        right_controller["TriggerValue"] = 0.9
         released_state = agent.get_controller_state()
         self.assertFalse(released_state["engaged"])
-        self.assertAlmostEqual(released_state["gripper_act"][0], -0.3)
+        self.assertEqual(released_state["gripper_act"][0], -1.0)
+
+    def test_missing_right_controller_returns_without_blocking(self):
+        agent = Quest_Agent.__new__(Quest_Agent)
+        agent.controller_state_lock = threading.Lock()
+        agent.grip_pressed = True
+        agent.trigger_pressed = True
+        agent.controller_offset_reset = True
+        agent.engaged = True
+        agent.initialize_pose = False
+        agent._get_controller_inputs = lambda: {}
+
+        self.assertIsNone(agent.get_controller_state())
+        self.assertFalse(agent.grip_pressed)
+        self.assertFalse(agent.trigger_pressed)
+        self.assertFalse(agent.controller_offset_reset)
+        self.assertFalse(agent.engaged)
+        self.assertTrue(agent.initialize_pose)
 
 
 if __name__ == "__main__":

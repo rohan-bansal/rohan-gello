@@ -58,7 +58,7 @@ class Quest_Agent():
     OCULUS_INPUT_TIMEOUT_S = 0.5
     OCULUS_DEBUG_INTERVAL_S = 0.5
     MAX_TELEOP_GAIN = 2.0
-    FULL_TRIGGER_GRIPPER_ACTION = 0.4
+    DEFAULT_GRIPPER_CLOSE_PERCENTAGE = 0.33
     # OculusReader reports poses in headset coordinates: +X headset-right,
     # +Y up, and -Z headset-forward. With a neck-mounted headset facing the
     # same direction as the operator/controllers, map those axes to Panda -Y,
@@ -78,6 +78,7 @@ class Quest_Agent():
         translation_gain=1.0,
         orientation_gain=1.0,
         headset_yaw_degrees=0.0,
+        gripper_close_percentage=DEFAULT_GRIPPER_CLOSE_PERCENTAGE,
     ):
         # TODO maybe find a way to not need the robot interface passed into client
 
@@ -103,6 +104,14 @@ class Quest_Agent():
         self.headset_yaw_degrees = float(headset_yaw_degrees)
         if not np.isfinite(self.headset_yaw_degrees):
             raise ValueError("headset_yaw_degrees must be finite")
+        self.gripper_close_percentage = float(gripper_close_percentage)
+        if (
+            not np.isfinite(self.gripper_close_percentage)
+            or not 0.0 <= self.gripper_close_percentage <= 1.0
+        ):
+            raise ValueError(
+                "gripper_close_percentage must be finite and in [0, 1]"
+            )
 
         self.oculus_reader = OculusReader()
         # The legacy GTRI API already returned remapped controller coordinates.
@@ -132,7 +141,8 @@ class Quest_Agent():
         if self.debug:
             print(
                 "[Quest debug] controls: right side grip=engage/start demo; "
-                "right index trigger=analog gripper (-1.0 to 0.4); "
+                "right index trigger=binary gripper "
+                f"(released=-1.0, pressed={self.gripper_close_percentage:.2f}); "
                 "right joystick click="
                 f"pose re-anchor; orientation=base-frame at "
                 f"{self.orientation_gain:.2f} gain; translation="
@@ -142,9 +152,9 @@ class Quest_Agent():
             )
 
         # The side grip is the pose-control/demo clutch. The index trigger is
-        # retained as a continuous [0, 1] gripper command.
+        # a binary open/close command.
         self.grip_pressed = False
-        self.trigger_value = 0.0
+        self.trigger_pressed = False
 
         self.pos_delta = [0, 0, 0]
         self.last_pos = None
@@ -234,13 +244,21 @@ class Quest_Agent():
             return 0.0
         return float(np.clip(value, 0.0, 1.0))
 
-    @classmethod
-    def _trigger_to_gripper_action(cls, trigger_value):
-        """Map index-trigger travel to the limited robot gripper action."""
-        trigger_value = np.clip(float(trigger_value), 0.0, 1.0)
-        return float(
-            -1.0 + (cls.FULL_TRIGGER_GRIPPER_ACTION + 1.0) * trigger_value
-        )
+    @staticmethod
+    def _trigger_to_gripper_action(
+        trigger_pressed,
+        gripper_close_percentage=DEFAULT_GRIPPER_CLOSE_PERCENTAGE,
+    ):
+        """Map the digital index trigger to open or configured close."""
+        close_percentage = float(gripper_close_percentage)
+        if (
+            not np.isfinite(close_percentage)
+            or not 0.0 <= close_percentage <= 1.0
+        ):
+            raise ValueError(
+                "gripper_close_percentage must be finite and in [0, 1]"
+            )
+        return close_percentage if bool(trigger_pressed) else -1.0
 
     @staticmethod
     def _retarget_pose(
@@ -539,7 +557,7 @@ class Quest_Agent():
             while "RightController" not in controllers:
                 # Require a fresh right-controller frame before re-engaging.
                 self.grip_pressed = False
-                self.trigger_value = 0.0
+                self.trigger_pressed = False
                 self.controller_offset_reset = False
                 self.engaged = False
                 self.initialize_pose = True
@@ -551,15 +569,17 @@ class Quest_Agent():
         with self.controller_state_lock:
             controllers = self._get_controller_inputs()
 
-            while "RightController" not in controllers:
+            if "RightController" not in controllers:
                 # A disconnect or stale frame must release the teleop clutch.
                 self.grip_pressed = False
-                self.trigger_value = 0.0
+                self.trigger_pressed = False
                 self.controller_offset_reset = False
                 self.engaged = False
                 self.initialize_pose = True
                 time.sleep(0.001)
-                controllers = self._get_controller_inputs()
+                # Return so the teleop UI and other sensor streams remain
+                # responsive while the right controller is unavailable.
+                return None
 
             for controller in controllers:
                 # TODO: for now, we ignore the left controller, however this needs to be changed in the future,
@@ -580,13 +600,9 @@ class Quest_Agent():
                         self.grip_pressed = False
                         self.pos_delta = [0, 0, 0]
 
-                    # Preserve the index trigger's analog value for continuous
-                    # gripper width. Legacy readers may only provide a boolean.
-                    self.trigger_value = self._input_value(
-                        controller_state.get(
-                            "TriggerValue",
-                            controller_state.get("Trigger", False),
-                        )
+                    # Ignore trigger travel: it is a binary gripper command.
+                    self.trigger_pressed = self._input_active(
+                        controller_state.get("Trigger", False)
                     )
 
                     # Primary ('A') button, used to decide whether to save a demo
@@ -681,7 +697,10 @@ class Quest_Agent():
                         dpos = controller_curr_pos - self.controller_init_pos
 
                         gripper_act = [
-                            self._trigger_to_gripper_action(self.trigger_value)
+                            self._trigger_to_gripper_action(
+                                self.trigger_pressed,
+                                self.gripper_close_percentage,
+                            )
                         ]
 
                         self.engaged = True
@@ -693,7 +712,10 @@ class Quest_Agent():
                     else:
                         self.engaged = False
                         self.prev_controller_state['gripper_act'] = [
-                            self._trigger_to_gripper_action(self.trigger_value)
+                            self._trigger_to_gripper_action(
+                                self.trigger_pressed,
+                                self.gripper_close_percentage,
+                            )
                         ]
                         self.prev_controller_state['engaged'] = self.engaged
                         self.prev_controller_state['save_demo'] = save_demo
@@ -720,7 +742,7 @@ class Quest_Agent():
         self.trackpad_val = None
 
         self.grip_pressed = False
-        self.trigger_value = 0.0
+        self.trigger_pressed = False
         self.initialize_pose = True
         self.controller_offset_reset = False
 

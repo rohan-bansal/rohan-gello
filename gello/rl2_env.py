@@ -1,6 +1,5 @@
 import time
 from typing import Any, Dict, Optional
-from copy import deepcopy
 
 import numpy as np
 
@@ -25,12 +24,14 @@ class RobotEnv:
         robot: Robot,
         control_rate_hz: float = 100.0,
         camera_dict: Optional[Dict[str, CameraDriver]] = None,
-        save_depth_obs = False
+        save_depth_obs=False,
+        tactile_reader: Optional[Any] = None,
     ) -> None:
         self._robot = robot
         self._rate = Rate(control_rate_hz)
         self._camera_dict = {} if camera_dict is None else camera_dict
         self._save_depth_obs = save_depth_obs
+        self._tactile_reader = tactile_reader
 
     def robot(self) -> Robot:
         """Get the robot object.
@@ -66,6 +67,8 @@ class RobotEnv:
         Returns:
             obs: observation from the environment.
         """
+        observation_start_wall_time_ns = time.time_ns()
+        observation_start_monotonic_time_ns = time.monotonic_ns()
         observations = {}
         for name, camera in self._camera_dict.items():
             if camera.type == "RealSense":
@@ -74,6 +77,26 @@ class RobotEnv:
                 observations[f"{name}_image"] = data["rgb"]
                 if self._save_depth_obs:
                     observations[f"{name}_depth"] = data["depth"]
+                for field in (
+                    "infrared_left",
+                    "infrared_right",
+                    "read_wall_time_ns",
+                    "read_monotonic_time_ns",
+                    "rgb_timestamp_ms",
+                    "rgb_frame_number",
+                    "rgb_timestamp_domain",
+                    "depth_timestamp_ms",
+                    "depth_frame_number",
+                    "depth_timestamp_domain",
+                    "infrared_left_timestamp_ms",
+                    "infrared_left_frame_number",
+                    "infrared_left_timestamp_domain",
+                    "infrared_right_timestamp_ms",
+                    "infrared_right_frame_number",
+                    "infrared_right_timestamp_domain",
+                ):
+                    if field in data:
+                        observations[f"{name}_{field}"] = data[field]
 
             elif camera.type == "Zed":
                 data = camera.read()
@@ -93,18 +116,46 @@ class RobotEnv:
             else:
                 raise Exception("Incorrect camera type set. Check camera!")
 
+        if self._tactile_reader is not None:
+            observations["tactile"] = self._tactile_reader.read()
+
+        robot_read_start_wall_time_ns = time.time_ns()
+        robot_read_start_monotonic_time_ns = time.monotonic_ns()
         robot_obs = self._robot.get_observations()
+        robot_read_end_wall_time_ns = time.time_ns()
+        robot_read_end_monotonic_time_ns = time.monotonic_ns()
         assert "joint_positions" in robot_obs
         # assert "joint_velocities" in robot_obs
         # assert "ee_pos_quat" in robot_obs
-        observations["joint_positions"] = robot_obs["joint_positions"]
-        observations["eef_pos"] = robot_obs["eef_pos"]
-        observations["eef_quat"] = robot_obs["eef_quat"]
-        observations["eef_axis_angle"] = robot_obs["eef_axis_angle"]
-        observations["eef_pose"] = robot_obs["eef_pose"]
+        observations["joint_positions"] = np.array(
+            robot_obs["joint_positions"], copy=True
+        )
+        observations["eef_pos"] = np.array(robot_obs["eef_pos"], copy=True)
+        observations["eef_quat"] = np.array(robot_obs["eef_quat"], copy=True)
+        observations["eef_axis_angle"] = np.array(
+            robot_obs["eef_axis_angle"], copy=True
+        )
+        observations["eef_pose"] = np.array(robot_obs["eef_pose"], copy=True)
         # observations["joint_velocities"] = robot_obs["joint_velocities"]
         # observations["ee_pos_quat"] = robot_obs["ee_pos_quat"]
-        observations["gripper_position"] = robot_obs["gripper_position"]
+        observations["gripper_position"] = np.array(
+            robot_obs["gripper_position"], copy=True
+        )
+
+        observations["observation_timing"] = {
+            "observation_start_wall_time_ns": observation_start_wall_time_ns,
+            "observation_start_monotonic_time_ns": (
+                observation_start_monotonic_time_ns
+            ),
+            "observation_end_wall_time_ns": time.time_ns(),
+            "observation_end_monotonic_time_ns": time.monotonic_ns(),
+            "robot_read_start_wall_time_ns": robot_read_start_wall_time_ns,
+            "robot_read_start_monotonic_time_ns": (
+                robot_read_start_monotonic_time_ns
+            ),
+            "robot_read_end_wall_time_ns": robot_read_end_wall_time_ns,
+            "robot_read_end_monotonic_time_ns": robot_read_end_monotonic_time_ns,
+        }
 
         # TODO Hardcoded asserts, change to based on camera dict
         # assert "shoulderview_left_image" in observations, "LEFT ZED CAMERA NOT STREAMING, RECONNECT!"
@@ -117,10 +168,35 @@ class RobotEnv:
 
         # observations['selected_agentview_image'] = deepcopy(observations['shoulderview_right_image'])
         return observations
+
+    def camera_calibrations(self) -> Dict[str, Any]:
+        return {
+            name: camera.calibration
+            for name, camera in self._camera_dict.items()
+            if hasattr(camera, "calibration")
+        }
+
+    def tactile_metadata(self) -> Dict[str, Any]:
+        if self._tactile_reader is None:
+            return {}
+        return self._tactile_reader.metadata
+
     def close(self):
-        # TODO add other cleanup things as needed
-        for _, camera in self._camera_dict.items():
-            camera.close()
+        errors = []
+        for camera in self._camera_dict.values():
+            try:
+                camera.close()
+            except BaseException as exc:
+                errors.append(exc)
+        if self._tactile_reader is not None:
+            try:
+                self._tactile_reader.close()
+            except BaseException as exc:
+                errors.append(exc)
+        if errors:
+            raise RuntimeError(
+                f"Failed to close {len(errors)} RobotEnv resource(s)"
+            ) from errors[0]
 
 
 def main() -> None:
