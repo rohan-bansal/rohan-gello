@@ -57,33 +57,51 @@ class GraspCommand():
 class Quest_Agent():
     OCULUS_INPUT_TIMEOUT_S = 0.5
     OCULUS_DEBUG_INTERVAL_S = 0.5
-    # The headset is level on the robot-side table with its front facing the
-    # operator. OculusReader reports poses in headset coordinates (+X right
-    # from the headset's view, +Y up, -Z headset-forward). In this opposing
-    # layout, headset +X is operator/Panda-left and headset +Z points from the
-    # operator toward the robot. Map those axes to Panda +Y, +Z, and +X.
+    MAX_TELEOP_GAIN = 2.0
+    # OculusReader reports poses in headset coordinates: +X headset-right,
+    # +Y up, and -Z headset-forward. With a neck-mounted headset facing the
+    # same direction as the operator/controllers, map those axes to Panda -Y,
+    # +Z, and +X respectively.
     RAIL_HEADSET_TO_PANDA = np.array(
         [
-            [0.0, 0.0, 1.0],
-            [1.0, 0.0, 0.0],
+            [0.0, 0.0, -1.0],
+            [-1.0, 0.0, 0.0],
             [0.0, 1.0, 0.0],
         ]
     )
 
     def __init__(
-        self, robot_interface=None, debug=False, orientation_gain=1.0
+        self,
+        robot_interface=None,
+        debug=False,
+        translation_gain=1.0,
+        orientation_gain=1.0,
+        headset_yaw_degrees=0.0,
     ):
         # TODO maybe find a way to not need the robot interface passed into client
 
         self.robot_interface = robot_interface
 
         self.debug = debug
+        self.translation_gain = float(translation_gain)
+        if (
+            not np.isfinite(self.translation_gain)
+            or not 0.0 <= self.translation_gain <= self.MAX_TELEOP_GAIN
+        ):
+            raise ValueError(
+                f"translation_gain must be finite and in [0, {self.MAX_TELEOP_GAIN}]"
+            )
         self.orientation_gain = float(orientation_gain)
         if (
             not np.isfinite(self.orientation_gain)
-            or not 0.0 <= self.orientation_gain <= 1.0
+            or not 0.0 <= self.orientation_gain <= self.MAX_TELEOP_GAIN
         ):
-            raise ValueError("orientation_gain must be finite and in [0, 1]")
+            raise ValueError(
+                f"orientation_gain must be finite and in [0, {self.MAX_TELEOP_GAIN}]"
+            )
+        self.headset_yaw_degrees = float(headset_yaw_degrees)
+        if not np.isfinite(self.headset_yaw_degrees):
+            raise ValueError("headset_yaw_degrees must be finite")
 
         self.oculus_reader = OculusReader()
         # The legacy GTRI API already returned remapped controller coordinates.
@@ -93,7 +111,9 @@ class Quest_Agent():
             getattr(self.oculus_reader, "get_controller_inputs", None)
         )
         headset_to_panda = (
-            self.RAIL_HEADSET_TO_PANDA if uses_rail_matrix_api else np.eye(3)
+            self._rail_headset_to_panda(self.headset_yaw_degrees)
+            if uses_rail_matrix_api
+            else np.eye(3)
         )
         self.controller_offset = quaternion.from_rotation_matrix(
             headset_to_panda
@@ -113,7 +133,9 @@ class Quest_Agent():
                 "[Quest debug] controls: right index trigger=engage/start demo; "
                 "right side grip=analog gripper; right joystick click="
                 f"pose re-anchor; orientation=base-frame at "
-                f"{self.orientation_gain:.2f} gain.",
+                f"{self.orientation_gain:.2f} gain; translation="
+                f"{self.translation_gain:.2f} gain; headset yaw correction="
+                f"{self.headset_yaw_degrees:.1f} deg.",
                 flush=True,
             )
 
@@ -175,6 +197,22 @@ class Quest_Agent():
         if self.robot_interface is not None:
             self.set_robot_transform()
 
+    @classmethod
+    def _rail_headset_to_panda(cls, headset_yaw_degrees):
+        """Build the headset-to-Panda basis for a fixed headset yaw offset.
+
+        ``headset_yaw_degrees`` rotates raw headset coordinates around headset
+        +Y before applying the aligned neck-mounted mapping. Use 180 degrees
+        for the previous tabletop layout where the headset faced the operator.
+        """
+        headset_yaw_degrees = float(headset_yaw_degrees)
+        if not np.isfinite(headset_yaw_degrees):
+            raise ValueError("headset_yaw_degrees must be finite")
+        yaw_correction = Rotation.from_euler(
+            "y", headset_yaw_degrees, degrees=True
+        ).as_matrix()
+        return cls.RAIL_HEADSET_TO_PANDA @ yaw_correction
+
     @staticmethod
     def _input_active(value):
         """Convert digital or single-axis Oculus inputs to a boolean."""
@@ -209,6 +247,7 @@ class Quest_Agent():
         ee_init_rot,
         position_axes_to_robot,
         orientation_axes_to_robot,
+        translation_gain=1.0,
         orientation_gain=1.0,
     ):
         """Map clutch-relative controller motion onto the Panda end effector.
@@ -242,8 +281,8 @@ class Quest_Agent():
                 rotvec * orientation_gain
             ).as_matrix()
 
-        target_pos = (
-            ee_init_pos + position_axes_to_robot @ controller_delta_pos
+        target_pos = ee_init_pos + translation_gain * (
+            position_axes_to_robot @ controller_delta_pos
         )
         target_rot = robot_delta_rot @ ee_init_rot
         return target_pos, target_rot, controller_delta_pos
@@ -568,8 +607,13 @@ class Quest_Agent():
                             f"{quaternion.as_rotation_matrix(self.controller_offset)}"
                         )
                         print(
+                            "Headset yaw correction: "
+                            f"{self.headset_yaw_degrees:.1f} deg"
+                        )
+                        print(
                             "Orientation mode: headset/base-frame, "
-                            f"gain={self.orientation_gain:.2f}"
+                            f"gain={self.orientation_gain:.2f}; translation "
+                            f"gain={self.translation_gain:.2f}"
                         )
                         self.initialize_pose = True
                     self.controller_offset_reset = axis_clicked
@@ -617,6 +661,7 @@ class Quest_Agent():
                             orientation_axes_to_robot=quaternion.as_rotation_matrix(
                                 self.orientation_axes_to_robot
                             ),
+                            translation_gain=self.translation_gain,
                             orientation_gain=self.orientation_gain,
                         )
                         target_ori = (

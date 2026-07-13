@@ -62,7 +62,9 @@ class Args:
     hostname: str = "127.0.0.1"
     robot_type: str = None  # only needed for quest agent or spacemouse agent
     hz: int = 100
-    quest_orientation_gain: float = 1.0
+    quest_translation_gain: float = 1.1
+    quest_orientation_gain: float = 1.1
+    quest_headset_yaw_degrees: float = 0.0
     start_joints: Optional[Tuple[float, ...]] = None
     robot_controller: str = "osc_pose" # "joint_impedance" ## make sure this matches with the spun-up robot node
 
@@ -123,7 +125,7 @@ def main(args):
     robot_client = PandaRobot("OSC_POSE", gripper_type="franka")
     env = RobotEnv(robot_client, control_rate_hz=args.hz, camera_dict=cam_dict, save_depth_obs=args.save_depth_obs)
 
-    task_description = input("Enter description of the task: ")
+    task_description = ""
 
 
     # create metadata for saving #TODO maybe move this somewhere else for better setting of the metadata
@@ -187,7 +189,9 @@ def main(args):
             agent = Quest_Agent(
                 robot_interface=robot_client.robot_interface,
                 debug=args.verbose,
+                translation_gain=args.quest_translation_gain,
                 orientation_gain=args.quest_orientation_gain,
+                headset_yaw_degrees=args.quest_headset_yaw_degrees,
             )
         elif args.agent == "spacemouse":
             from gello.agents.spacemouse_agent import SpacemouseAgent

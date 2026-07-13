@@ -21,6 +21,7 @@ class QuestRL2TransformTest(unittest.TestCase):
         init_rot,
         curr_pos,
         curr_rot,
+        translation_gain=1.0,
         orientation_gain=1.0,
     ):
         return Quest_Agent._retarget_pose(
@@ -32,6 +33,7 @@ class QuestRL2TransformTest(unittest.TestCase):
             ee_init_rot=self.ee_rot,
             position_axes_to_robot=self.headset_to_robot,
             orientation_axes_to_robot=self.headset_to_robot,
+            translation_gain=translation_gain,
             orientation_gain=orientation_gain,
         )
 
@@ -51,9 +53,9 @@ class QuestRL2TransformTest(unittest.TestCase):
 
     def test_translation_basis(self):
         expected_deltas = (
-            np.array([0.0, 1.0, 0.0]),
+            np.array([0.0, -1.0, 0.0]),
             np.array([0.0, 0.0, 1.0]),
-            np.array([1.0, 0.0, 0.0]),
+            np.array([-1.0, 0.0, 0.0]),
         )
 
         for controller_axis, expected_robot_delta in zip(
@@ -99,12 +101,12 @@ class QuestRL2TransformTest(unittest.TestCase):
                     atol=1e-12,
                 )
 
-    def test_spatial_rotation_axes_match_tabletop_layout(self):
+    def test_spatial_rotation_axes_match_neck_mounted_layout(self):
         angle = np.deg2rad(10.0)
         expected_robot_axes = (
-            np.array([0.0, 1.0, 0.0]),
+            np.array([0.0, -1.0, 0.0]),
             np.array([0.0, 0.0, 1.0]),
-            np.array([1.0, 0.0, 0.0]),
+            np.array([-1.0, 0.0, 0.0]),
         )
         init_rot = Rotation.from_euler(
             "xyz", [25.0, -10.0, 65.0], degrees=True
@@ -139,21 +141,40 @@ class QuestRL2TransformTest(unittest.TestCase):
             np.zeros(3),
             controller_delta.as_matrix(),
         )
-        _, scaled_target_rot, _ = self.retarget(
-            np.zeros(3),
-            np.eye(3),
-            np.zeros(3),
-            controller_delta.as_matrix(),
-            orientation_gain=0.3,
-        )
-
         full_rotvec = Rotation.from_matrix(
             full_target_rot @ self.ee_rot.T
         ).as_rotvec()
-        scaled_rotvec = Rotation.from_matrix(
-            scaled_target_rot @ self.ee_rot.T
-        ).as_rotvec()
-        np.testing.assert_allclose(scaled_rotvec, 0.3 * full_rotvec, atol=1e-12)
+        for gain in (0.3, 1.1):
+            with self.subTest(gain=gain):
+                _, scaled_target_rot, _ = self.retarget(
+                    np.zeros(3),
+                    np.eye(3),
+                    np.zeros(3),
+                    controller_delta.as_matrix(),
+                    orientation_gain=gain,
+                )
+                scaled_rotvec = Rotation.from_matrix(
+                    scaled_target_rot @ self.ee_rot.T
+                ).as_rotvec()
+                np.testing.assert_allclose(
+                    scaled_rotvec, gain * full_rotvec, atol=1e-12
+                )
+
+    def test_translation_gain_scales_displacement(self):
+        controller_delta = np.array([0.08, -0.03, 0.02])
+        target_pos, _, measured_delta = self.retarget(
+            np.zeros(3),
+            np.eye(3),
+            controller_delta,
+            np.eye(3),
+            translation_gain=1.1,
+        )
+        np.testing.assert_allclose(measured_delta, controller_delta, atol=1e-12)
+        np.testing.assert_allclose(
+            target_pos - self.ee_pos,
+            1.1 * (self.headset_to_robot @ controller_delta),
+            atol=1e-12,
+        )
 
     def test_headset_mapping_is_a_proper_rotation(self):
         np.testing.assert_allclose(
@@ -169,6 +190,29 @@ class QuestRL2TransformTest(unittest.TestCase):
         ].default
 
         self.assertEqual(default, 1.0)
+
+    def test_translation_gain_defaults_to_one(self):
+        default = inspect.signature(Quest_Agent.__init__).parameters[
+            "translation_gain"
+        ].default
+        self.assertEqual(default, 1.0)
+
+    def test_tabletop_opposing_layout_is_180_degree_yaw(self):
+        tabletop = Quest_Agent._rail_headset_to_panda(180.0)
+        expected = np.array(
+            [
+                [0.0, 0.0, 1.0],
+                [1.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0],
+            ]
+        )
+        np.testing.assert_allclose(tabletop, expected, atol=1e-12)
+
+    def test_headset_yaw_defaults_to_neck_mounted_alignment(self):
+        default = inspect.signature(Quest_Agent.__init__).parameters[
+            "headset_yaw_degrees"
+        ].default
+        self.assertEqual(default, 0.0)
 
 
 if __name__ == "__main__":
