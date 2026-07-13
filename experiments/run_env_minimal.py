@@ -62,7 +62,7 @@ class Args:
     hostname: str = "127.0.0.1"
     robot_type: str = None  # only needed for quest agent or spacemouse agent
     hz: int = 100
-    quest_orientation_gain: float = 0.3
+    quest_orientation_gain: float = 1.0
     start_joints: Optional[Tuple[float, ...]] = None
     robot_controller: str = "osc_pose" # "joint_impedance" ## make sure this matches with the spun-up robot node
 

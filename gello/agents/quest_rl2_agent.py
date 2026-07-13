@@ -57,26 +57,21 @@ class GraspCommand():
 class Quest_Agent():
     OCULUS_INPUT_TIMEOUT_S = 0.5
     OCULUS_DEBUG_INTERVAL_S = 0.5
-    # Oculus head coordinates are +X right, +Y up, and -Z forward. For an
-    # operator aligned with the Panda, map those directions to Panda -Y, +Z,
-    # and +X respectively.
-    RAIL_QUEST_TO_PANDA = np.array(
+    # The headset is level on the robot-side table with its front facing the
+    # operator. OculusReader reports poses in headset coordinates (+X right
+    # from the headset's view, +Y up, -Z headset-forward). In this opposing
+    # layout, headset +X is operator/Panda-left and headset +Z points from the
+    # operator toward the robot. Map those axes to Panda +Y, +Z, and +X.
+    RAIL_HEADSET_TO_PANDA = np.array(
         [
-            [0.0, 0.0, -1.0],
-            [-1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [1.0, 0.0, 0.0],
             [0.0, 1.0, 0.0],
         ]
     )
-    # The RAIL APK emits OpenXR grip orientation after post-multiplying the
-    # controller's pointing frame by +60 degrees about local X. Conjugating
-    # grip-local deltas by this matrix restores intuitive pointer-local
-    # roll/pitch/yaw before applying them to the Panda tool frame.
-    RAIL_GRIP_TO_POINTER_AXES = Rotation.from_euler(
-        "x", 60.0, degrees=True
-    ).as_matrix()
 
     def __init__(
-        self, robot_interface=None, debug=False, orientation_gain=0.3
+        self, robot_interface=None, debug=False, orientation_gain=1.0
     ):
         # TODO maybe find a way to not need the robot interface passed into client
 
@@ -97,19 +92,14 @@ class Quest_Agent():
         uses_rail_matrix_api = not callable(
             getattr(self.oculus_reader, "get_controller_inputs", None)
         )
-        controller_to_panda = (
-            self.RAIL_QUEST_TO_PANDA if uses_rail_matrix_api else np.eye(3)
-        )
-        orientation_axes_to_tool = (
-            self.RAIL_GRIP_TO_POINTER_AXES
-            if uses_rail_matrix_api
-            else np.eye(3)
+        headset_to_panda = (
+            self.RAIL_HEADSET_TO_PANDA if uses_rail_matrix_api else np.eye(3)
         )
         self.controller_offset = quaternion.from_rotation_matrix(
-            controller_to_panda
+            headset_to_panda
         )
-        self.orientation_axes_to_tool = quaternion.from_rotation_matrix(
-            orientation_axes_to_tool
+        self.orientation_axes_to_robot = quaternion.from_rotation_matrix(
+            headset_to_panda
         )
         self.controller_offset_reset = False # whether we should reset the transform
 
@@ -122,7 +112,7 @@ class Quest_Agent():
             print(
                 "[Quest debug] controls: right index trigger=engage/start demo; "
                 "right side grip=analog gripper; right joystick click="
-                f"pose re-anchor; orientation=tool-local at "
+                f"pose re-anchor; orientation=base-frame at "
                 f"{self.orientation_gain:.2f} gain.",
                 flush=True,
             )
@@ -210,18 +200,53 @@ class Quest_Agent():
         return float(2.0 * np.clip(float(grip_value), 0.0, 1.0) - 1.0)
 
     @staticmethod
-    def _scale_rotation_delta(rotation_delta, gain):
-        """Scale a quaternion rotation along its shortest rotation vector."""
-        quat_wxyz = quaternion.as_float_array(rotation_delta)
-        quat_xyzw = quat_wxyz[[1, 2, 3, 0]]
-        rotvec = Rotation.from_quat(quat_xyzw).as_rotvec() * gain
-        scaled_xyzw = Rotation.from_rotvec(rotvec).as_quat()
-        return np.quaternion(
-            scaled_xyzw[3],
-            scaled_xyzw[0],
-            scaled_xyzw[1],
-            scaled_xyzw[2],
+    def _retarget_pose(
+        controller_init_pos,
+        controller_init_rot,
+        controller_curr_pos,
+        controller_curr_rot,
+        ee_init_pos,
+        ee_init_rot,
+        position_axes_to_robot,
+        orientation_axes_to_robot,
+        orientation_gain=1.0,
+    ):
+        """Map clutch-relative controller motion onto the Panda end effector.
+
+        This preserves the working behavior from commit ec1e106: translation
+        and spatial rotation deltas stay in the headset frame, are transformed
+        by one headset-to-Panda basis, and are applied in the Panda base frame.
+        """
+        controller_init_pos = np.asarray(controller_init_pos, dtype=float)
+        controller_curr_pos = np.asarray(controller_curr_pos, dtype=float)
+        controller_init_rot = np.asarray(controller_init_rot, dtype=float)
+        controller_curr_rot = np.asarray(controller_curr_rot, dtype=float)
+        ee_init_pos = np.asarray(ee_init_pos, dtype=float)
+        ee_init_rot = np.asarray(ee_init_rot, dtype=float)
+        position_axes_to_robot = np.asarray(position_axes_to_robot, dtype=float)
+        orientation_axes_to_robot = np.asarray(
+            orientation_axes_to_robot, dtype=float
         )
+
+        controller_delta_pos = controller_curr_pos - controller_init_pos
+        controller_delta_rot = controller_curr_rot @ controller_init_rot.T
+
+        robot_delta_rot = (
+            orientation_axes_to_robot
+            @ controller_delta_rot
+            @ orientation_axes_to_robot.T
+        )
+        if orientation_gain != 1.0:
+            rotvec = Rotation.from_matrix(robot_delta_rot).as_rotvec()
+            robot_delta_rot = Rotation.from_rotvec(
+                rotvec * orientation_gain
+            ).as_matrix()
+
+        target_pos = (
+            ee_init_pos + position_axes_to_robot @ controller_delta_pos
+        )
+        target_rot = robot_delta_rot @ ee_init_rot
+        return target_pos, target_rot, controller_delta_pos
 
     @staticmethod
     def _is_valid_pose_matrix(pose):
@@ -534,21 +559,17 @@ class Quest_Agent():
                         delete_demo = False
 
                     # Re-anchor controller and robot poses without changing the
-                    # fixed Quest-to-Panda coordinate conversion.
+                    # fixed headset-to-Panda mapping for this physical layout.
                     axis_clicked = controller_state["AxisClicked"]
                     if axis_clicked and not self.controller_offset_reset:
                         print("Right joystick clicked: re-anchor controller pose")
                         print(
-                            "Controller-to-Panda translation transform:\n"
+                            "Headset-to-Panda transform:\n"
                             f"{quaternion.as_rotation_matrix(self.controller_offset)}"
                         )
                         print(
-                            "Orientation mode: tool-local, "
+                            "Orientation mode: headset/base-frame, "
                             f"gain={self.orientation_gain:.2f}"
-                        )
-                        print(
-                            "Controller-local to tool-local orientation axes:\n"
-                            f"{quaternion.as_rotation_matrix(self.orientation_axes_to_tool)}"
                         )
                         self.initialize_pose = True
                     self.controller_offset_reset = axis_clicked
@@ -573,40 +594,37 @@ class Quest_Agent():
 
                         controller_curr_pos = np.array([pos["x"], pos["y"], pos["z"]])
 
-                        target_pos = self.ee_init_pos + \
-                                     quaternion.as_rotation_matrix(self.controller_offset) @ (
-                                             controller_curr_pos - self.controller_init_pos)
-
                         self.controller_curr_rot = np.quaternion(
                             ori["w"], ori["x"], ori["y"], ori["z"]
                         )
 
-                        # Express controller motion about its own clutch-time
-                        # axes, then apply the same local-axis rotation to the
-                        # Panda tool frame. This keeps controller roll/pitch/yaw
-                        # mapped to gripper roll/pitch/yaw regardless of their
-                        # starting attitudes in the room.
-                        rot_controller_delta = (
-                            self.controller_init_rot.inverse()
-                            * self.controller_curr_rot
+                        target_pos, target_rot, _ = self._retarget_pose(
+                            controller_init_pos=self.controller_init_pos,
+                            controller_init_rot=quaternion.as_rotation_matrix(
+                                self.controller_init_rot
+                            ),
+                            controller_curr_pos=controller_curr_pos,
+                            controller_curr_rot=quaternion.as_rotation_matrix(
+                                self.controller_curr_rot
+                            ),
+                            ee_init_pos=self.ee_init_pos,
+                            ee_init_rot=quaternion.as_rotation_matrix(
+                                self.ee_init_rot
+                            ),
+                            position_axes_to_robot=quaternion.as_rotation_matrix(
+                                self.controller_offset
+                            ),
+                            orientation_axes_to_robot=quaternion.as_rotation_matrix(
+                                self.orientation_axes_to_robot
+                            ),
+                            orientation_gain=self.orientation_gain,
                         )
-                        rot_controller_delta = (
-                            self.orientation_axes_to_tool
-                            * rot_controller_delta
-                            * self.orientation_axes_to_tool.inverse()
+                        target_ori = (
+                            Rotation.from_matrix(target_rot).as_quat().tolist()
                         )
-                        rot_controller_delta = self._scale_rotation_delta(
-                            rot_controller_delta, self.orientation_gain
-                        )
-
-                        target_ori = quaternion.as_float_array(
-                            self.ee_init_rot * rot_controller_delta
-                        ).tolist() # This is (w,x,y,z)
-
-                        # Changing to (x,y,z,w)
-                        target_ori = [target_ori[1], target_ori[2], target_ori[3], target_ori[0]]
 
                         target_pose = target_pos.tolist() + target_ori
+                        # Retain the historical raw displacement diagnostic.
                         dpos = controller_curr_pos - self.controller_init_pos
 
                         gripper_act = [

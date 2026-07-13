@@ -85,16 +85,16 @@ class PandaRobot(Robot):
             0.8480939705504309,
         ]
 
-        # Resetting positions in Kitchen
-        self.reset_joint_positions = [
-            -0.0097146,
-            -0.53030559,
-            0.04198769,
-            -2.29382955,
-            0.03028904,
-            1.73564748,
-            0.04139311
-        ]
+        # # Resetting positions in Kitchen
+        # self.reset_joint_positions = [
+        #     -0.0097146,
+        #     -0.53030559,
+        #     0.04198769,
+        #     -2.29382955,
+        #     0.03028904,
+        #     1.73564748,
+        #     0.04139311
+        # ]
 
 
         self.reset() # self.robot.go_home()
@@ -166,6 +166,35 @@ class PandaRobot(Robot):
             raise ValueError("gripper_action must be finite")
         gripper_action = float(np.clip(gripper_action, -1.0, 1.0))
         return -0.5 * (1.0 - gripper_action)
+
+    @staticmethod
+    def _quat_to_shortest_axis_angle(quaternion_xyzw: np.ndarray) -> np.ndarray:
+        """Convert equivalent ``q``/``-q`` inputs to one shortest rotvec.
+
+        Deoxys's ``quat2axisangle`` preserves the quaternion sign, so a
+        negative-w representation can otherwise become a nearly 2*pi command.
+        Canonicalizing the unit quaternion first keeps both the controller
+        command and recorded action continuous.
+        """
+        quat = np.asarray(quaternion_xyzw, dtype=float).copy()
+        if quat.shape != (4,) or not np.all(np.isfinite(quat)):
+            raise ValueError("quaternion_xyzw must be a finite length-4 vector")
+
+        norm = np.linalg.norm(quat)
+        if norm < np.finfo(float).eps:
+            raise ValueError("quaternion_xyzw must have nonzero norm")
+        quat /= norm
+
+        should_flip = quat[3] < 0.0
+        if np.isclose(quat[3], 0.0, atol=1e-12):
+            for component in quat[:3]:
+                if not np.isclose(component, 0.0, atol=1e-12):
+                    should_flip = component < 0.0
+                    break
+        if should_flip:
+            quat = -quat
+
+        return transform_utils.quat2axisangle(quat)
 
     def get_joint_state(self) -> np.ndarray:
         """Get the current state of the leader robot.
@@ -261,7 +290,9 @@ class PandaRobot(Robot):
             gripper_act = action[-1]
 
             quat_diff = transform_utils.quat_distance(target_quat, current_quat)
-            axis_angle_diff = transform_utils.quat2axisangle(quat_diff).tolist()
+            axis_angle_diff = self._quat_to_shortest_axis_angle(
+                quat_diff
+            ).tolist()
             action_pos = ((np.array(target_pos) - np.array(current_pos)) * 10).tolist()
 
             delta_action = action_pos + axis_angle_diff + [gripper_act]
@@ -274,7 +305,9 @@ class PandaRobot(Robot):
                 # If we use absolute control, we just need to change the rotation action from quat to axis angle
                 target_pos = action[0:3]
                 target_quat = np.array(action[3:-1])
-                target_axis_angle = transform_utils.quat2axisangle(target_quat).tolist()
+                target_axis_angle = self._quat_to_shortest_axis_angle(
+                    target_quat
+                ).tolist()
                 gripper_act = action[-1]
                 action = target_pos + target_axis_angle + [gripper_act]
 
