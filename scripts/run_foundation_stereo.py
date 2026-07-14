@@ -18,7 +18,6 @@ from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 import numpy as np
-from scipy.spatial import cKDTree
 from scipy.spatial.transform import Rotation
 
 
@@ -37,7 +36,6 @@ EXPECTED_WRIST_SERIAL = "244222077552"
 POINTCLOUD_METADATA_FILENAME = "pointcloud_metadata.json"
 DUAL_POINTCLOUD_METADATA_FILENAME = "dual_pointcloud_metadata.json"
 COMBINED_POINTCLOUD_FILENAME = "combined_cloud.ply"
-DEFAULT_WRIST_OVERLAP_RADIUS_M = 0.01
 
 
 @dataclass(frozen=True)
@@ -910,26 +908,20 @@ def _import_open3d():
 def merge_base_clouds(
     prepared_runs: Sequence[PreparedRun],
     output_path: str | Path,
-    overlap_radius_m: float = DEFAULT_WRIST_OVERLAP_RADIUS_M,
-) -> tuple[dict[str, int | float], Any, list[Any]]:
-    """Fuse base-frame clouds while preferring wrist data in 3-D overlap."""
+) -> tuple[dict[str, int], Any, list[Any]]:
+    """Merge RGB-painted, already-base-frame denoised point clouds."""
 
     if len(prepared_runs) != 2:
         raise ValueError("Exactly two prepared camera runs are required")
     camera_names = [prepared.camera_name for prepared in prepared_runs]
     if len(set(camera_names)) != len(camera_names):
         raise ValueError("Prepared camera names must be unique")
-    if set(camera_names) != {"agentview", "wrist"}:
-        raise ValueError("Wrist-priority fusion requires agentview and wrist")
-    overlap_radius_m = float(overlap_radius_m)
-    if not np.isfinite(overlap_radius_m) or overlap_radius_m <= 0.0:
-        raise ValueError("overlap_radius_m must be finite and positive")
 
     o3d = _import_open3d()
     source_clouds: list[Any] = []
-    points_by_camera: dict[str, np.ndarray] = {}
-    colors_by_camera: dict[str, np.ndarray] = {}
-    counts: dict[str, int | float] = {}
+    point_arrays: list[np.ndarray] = []
+    color_arrays: list[np.ndarray] = []
+    counts: dict[str, int] = {}
     for prepared in prepared_runs:
         cloud_path = prepared.output_dir / "cloud_denoise.ply"
         if not cloud_path.is_file():
@@ -951,50 +943,17 @@ def merge_base_clouds(
             raise ValueError(
                 f"{prepared.camera_name} point cloud is not fully RGB-painted"
             )
-        points_by_camera[prepared.camera_name] = points.copy()
-        colors_by_camera[prepared.camera_name] = colors.copy()
+        point_arrays.append(points.copy())
+        color_arrays.append(colors.copy())
         source_clouds.append(cloud)
         counts[prepared.camera_name] = int(len(points))
 
-    agentview_points = points_by_camera["agentview"]
-    wrist_points = points_by_camera["wrist"]
-    nearest_wrist_distance, _ = cKDTree(wrist_points).query(
-        agentview_points,
-        k=1,
-        distance_upper_bound=overlap_radius_m,
-        workers=-1,
-    )
-    agentview_overlaps_wrist = np.isfinite(nearest_wrist_distance)
-    agentview_keep = ~agentview_overlaps_wrist
-    retained_agentview_points = agentview_points[agentview_keep]
-    retained_agentview_colors = colors_by_camera["agentview"][agentview_keep]
-    counts["agentview_retained"] = int(agentview_keep.sum())
-    counts["agentview_removed_by_wrist_overlap"] = int(
-        agentview_overlaps_wrist.sum()
-    )
-    counts["wrist_retained"] = counts["wrist"]
-    counts["overlap_radius_m"] = overlap_radius_m
-
     combined = o3d.geometry.PointCloud()
-    combined.points = o3d.utility.Vector3dVector(
-        np.concatenate([retained_agentview_points, wrist_points])
-    )
-    combined.colors = o3d.utility.Vector3dVector(
-        np.concatenate(
-            [retained_agentview_colors, colors_by_camera["wrist"]]
-        )
-    )
+    combined.points = o3d.utility.Vector3dVector(np.concatenate(point_arrays))
+    combined.colors = o3d.utility.Vector3dVector(np.concatenate(color_arrays))
     counts["combined"] = int(len(combined.points))
-    if counts["combined"] != (
-        counts["agentview_retained"] + counts["wrist_retained"]
-    ):
+    if counts["combined"] != sum(counts[name] for name in camera_names):
         raise RuntimeError("Combined point-cloud count is inconsistent")
-    print(
-        "Wrist-priority overlap filtering removed "
-        f"{counts['agentview_removed_by_wrist_overlap']}/"
-        f"{counts['agentview']} agentview points within "
-        f"{overlap_radius_m * 1000.0:.3f} mm of wrist data."
-    )
 
     destination = Path(output_path).expanduser().resolve()
     destination.parent.mkdir(parents=True, exist_ok=True)
@@ -1023,10 +982,10 @@ def visualize_base_clouds(
     base_t_gripper: np.ndarray,
     source_clouds: Sequence[Any],
 ) -> None:
-    """Show fused base-frame geometry and the relevant coordinate axes."""
+    """Show both base-frame clouds and their relevant coordinate axes."""
 
-    if not source_clouds:
-        raise ValueError("At least one point-cloud geometry is required")
+    if len(prepared_runs) != len(source_clouds):
+        raise ValueError("Every prepared run must have one source point cloud")
     o3d = _import_open3d()
     geometries = list(source_clouds)
     geometries.extend(
@@ -1064,8 +1023,7 @@ def _dual_metadata(
     commands: Sequence[Sequence[str]],
     status: str,
     z_far_m: float,
-    overlap_radius_m: float,
-    counts: Mapping[str, int | float] | None = None,
+    counts: Mapping[str, int] | None = None,
     error: str | None = None,
 ) -> dict[str, Any]:
     camera_metadata = {}
@@ -1109,33 +1067,6 @@ def _dual_metadata(
             "combined_point_count": (
                 None if counts is None else counts.get("combined")
             ),
-            "merge": {
-                "policy": "wrist_priority_nearest_neighbor",
-                "overlap_radius_m": overlap_radius_m,
-                "agentview_input_count": (
-                    None if counts is None else counts.get("agentview")
-                ),
-                "agentview_retained_count": (
-                    None
-                    if counts is None
-                    else counts.get("agentview_retained")
-                ),
-                "agentview_removed_by_wrist_overlap": (
-                    None
-                    if counts is None
-                    else counts.get(
-                        "agentview_removed_by_wrist_overlap"
-                    )
-                ),
-                "wrist_input_count": (
-                    None if counts is None else counts.get("wrist")
-                ),
-                "wrist_retained_count": (
-                    None
-                    if counts is None
-                    else counts.get("wrist_retained")
-                ),
-            },
         },
         "visualization_axes": {
             "colors": {"x": "red", "y": "green", "z": "blue"},
@@ -1177,19 +1108,15 @@ def run_dual_foundation_stereo(
     base_t_gripper: np.ndarray,
     manifest: Mapping[str, Any],
     z_far_m: float = 2.0,
-    overlap_radius_m: float = DEFAULT_WRIST_OVERLAP_RADIUS_M,
     visualize: bool = True,
     dry_run: bool = False,
 ) -> list[list[str]]:
-    """Run both cameras and fuse them with wrist priority in the base frame."""
+    """Run both cameras sequentially and merge them in the Franka base frame."""
 
     if len(prepared_runs) != 2:
         raise ValueError("Exactly two prepared camera runs are required")
     if not np.isfinite(z_far_m) or z_far_m <= 0.0:
         raise ValueError("z_far_m must be finite and positive")
-    overlap_radius_m = float(overlap_radius_m)
-    if not np.isfinite(overlap_radius_m) or overlap_radius_m <= 0.0:
-        raise ValueError("overlap_radius_m must be finite and positive")
     base_t_gripper = _validate_transform(base_t_gripper, "base_T_gripper")
     output_root = prepared_runs[0].output_dir.parent
     if any(prepared.output_dir.parent != output_root for prepared in prepared_runs):
@@ -1225,7 +1152,6 @@ def run_dual_foundation_stereo(
             commands,
             "running",
             z_far_m,
-            overlap_radius_m,
         ),
     )
     try:
@@ -1257,16 +1183,13 @@ def run_dual_foundation_stereo(
                     commands,
                     "dry_run",
                     z_far_m,
-                    overlap_radius_m,
                 ),
             )
             return commands
 
         combined_path = output_root / COMBINED_POINTCLOUD_FILENAME
-        counts, combined, _source_clouds = merge_base_clouds(
-            prepared_runs,
-            combined_path,
-            overlap_radius_m=overlap_radius_m,
+        counts, _combined, source_clouds = merge_base_clouds(
+            prepared_runs, combined_path
         )
         _atomic_write_json(
             metadata_path,
@@ -1277,7 +1200,6 @@ def run_dual_foundation_stereo(
                 commands,
                 "complete",
                 z_far_m,
-                overlap_radius_m,
                 counts=counts,
             ),
         )
@@ -1291,7 +1213,6 @@ def run_dual_foundation_stereo(
                 commands,
                 "failed",
                 z_far_m,
-                overlap_radius_m,
                 error=f"{type(exc).__name__}: {exc}",
             ),
         )
@@ -1301,7 +1222,7 @@ def run_dual_foundation_stereo(
     if visualize:
         try:
             visualize_base_clouds(
-                prepared_runs, base_t_gripper, [combined]
+                prepared_runs, base_t_gripper, source_clouds
             )
         except Exception as exc:
             _record_visualization_status(
@@ -1330,8 +1251,7 @@ def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         description=(
             "Run FoundationStereo on an exported GELLO frame bundle and "
             "write RGB-painted point clouds in the Franka base frame. A "
-            "dual bundle runs both cameras, then removes overlapping "
-            "agentview points in favor of wrist data."
+            "dual bundle runs agentview and wrist, then merges both clouds."
         )
     )
     parser.add_argument(
@@ -1356,15 +1276,6 @@ def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         type=float,
         default=2.0,
         help="Maximum left-IR camera depth in metres (default: 2).",
-    )
-    parser.add_argument(
-        "--overlap-radius",
-        type=float,
-        default=DEFAULT_WRIST_OVERLAP_RADIUS_M,
-        help=(
-            "Remove agentview points within this many metres of wrist points "
-            "in the combined cloud (default: 0.01)."
-        ),
     )
     parser.add_argument(
         "--visualize",
@@ -1398,7 +1309,6 @@ def main(argv: Sequence[str] | None = None) -> None:
                 base_t_gripper,
                 manifest,
                 z_far_m=args.z_far,
-                overlap_radius_m=args.overlap_radius,
                 visualize=args.visualize,
                 dry_run=args.dry_run,
             )
