@@ -1,0 +1,10 @@
+# Native OpenCV layout. The photographed board is held rotated 90 degrees,
+# so it appears as four markers across by three markers tall in the image.
+dictionary: DICT_5X5_50
+markers_x: 3
+markers_y: 4
+first_marker_id: 0
+marker_length: 0.035
+marker_separation: 0.0035
+minimum_markers: 4
+max_reprojection_error_px: 2.0

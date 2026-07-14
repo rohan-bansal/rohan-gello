@@ -1,0 +1,266 @@
+{
+    "schema_version": 1,
+    "calibration_type": "eye_to_hand_fixed_camera",
+    "method": "DANIILIDIS",
+    "input_pose_count": 50,
+    "pose_count": 50,
+    "pose_names": [
+        "pose_00",
+        "pose_01",
+        "pose_02",
+        "pose_03",
+        "pose_04",
+        "pose_05",
+        "pose_06",
+        "pose_07",
+        "pose_08",
+        "pose_09",
+        "pose_10",
+        "pose_11",
+        "pose_12",
+        "pose_13",
+        "pose_14",
+        "pose_15",
+        "pose_16",
+        "pose_17",
+        "pose_18",
+        "pose_19",
+        "pose_20",
+        "pose_21",
+        "pose_22",
+        "pose_23",
+        "pose_24",
+        "pose_25",
+        "pose_26",
+        "pose_27",
+        "pose_28",
+        "pose_29",
+        "pose_30",
+        "pose_31",
+        "pose_32",
+        "pose_33",
+        "pose_34",
+        "pose_35",
+        "pose_36",
+        "pose_37",
+        "pose_38",
+        "pose_39",
+        "pose_40",
+        "pose_41",
+        "pose_42",
+        "pose_43",
+        "pose_44",
+        "pose_45",
+        "pose_46",
+        "pose_47",
+        "pose_48",
+        "pose_49"
+    ],
+    "excluded_near_duplicate_pose_names": [],
+    "base_T_camera": [
+        [
+            -0.9991206066325959,
+            0.03733899910553042,
+            0.019073870816167293,
+            0.6108893371394127
+        ],
+        [
+            0.014829239942772554,
+            0.7401960726558844,
+            -0.6722275415865706,
+            0.817385280776591
+        ],
+        [
+            -0.039218707842486586,
+            -0.6713535381381424,
+            -0.7400988581159712,
+            0.7518830640772534
+        ],
+        [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+        ]
+    ],
+    "camera_T_base": [
+        [
+            -0.9991206066325959,
+            0.014829239942772554,
+            -0.039218707842486586,
+            0.6277188048755473
+        ],
+        [
+            0.03733899910553042,
+            0.7401960726558844,
+            -0.6713535381381424,
+            -0.12305601575617497
+        ],
+        [
+            0.019073870816167293,
+            -0.6722275415865706,
+            -0.7400988581159712,
+            1.0942846706862381
+        ],
+        [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+        ]
+    ],
+    "base_T_camera_quaternion_xyzw": [
+        0.013983730077226995,
+        0.9326595758105487,
+        -0.36014777378901713,
+        0.015625363254323902
+    ],
+    "estimated_gripper_T_board": [
+        [
+            -0.044673067130819,
+            0.022717559609358992,
+            0.9987433251634381,
+            -0.02997567535841789
+        ],
+        [
+            -0.030794217346994168,
+            -0.9992976411468607,
+            0.02135276507402188,
+            0.07828569142313734
+        ],
+        [
+            0.9985269316603893,
+            -0.029801625521362188,
+            0.04534126007482662,
+            -0.06865025430125672
+        ],
+        [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+        ]
+    ],
+    "metrics": {
+        "board_mount_translation_error_mean_m": 0.004366141276544821,
+        "board_mount_translation_error_std_m": 0.0027715838872641413,
+        "board_mount_translation_error_max_m": 0.01889373656970742,
+        "board_mount_rotation_error_mean_deg": 1.0804924195349779,
+        "board_mount_rotation_error_std_deg": 0.9466661057263414,
+        "board_mount_rotation_error_max_deg": 5.598481295216165,
+        "robot_translation_span_m": 0.5119682689002764,
+        "robot_rotation_span_deg": 124.96784795475486,
+        "observability": {
+            "unique_pose_count": 50,
+            "significant_relative_rotation_count": 1221,
+            "maximum_relative_rotation_deg": 124.96784795475489,
+            "rotation_axis_diversity_score": 0.2416618637873753,
+            "rotational_excitation_sigma_min": 0.3870146711909225,
+            "rotational_excitation_condition_ratio": 0.5135183343452431,
+            "thresholds": {
+                "duplicate_translation_m": 0.005,
+                "duplicate_rotation_deg": 2.0,
+                "significant_rotation_deg": 5.0,
+                "minimum_maximum_rotation_deg": 15.0,
+                "minimum_axis_diversity_score": 0.03,
+                "minimum_excitation_sigma": 0.05
+            },
+            "failures": []
+        },
+        "robot_camera_relative_rotation_angle_error_median_deg": 0.5116514500506852,
+        "robot_camera_relative_rotation_angle_error_p95_deg": 2.999522974225071
+    },
+    "input_dataset": {
+        "dataset_path": "/home/rohan/dev/data_collection/agentview_hand_calibration/20260713_174328_756210",
+        "schema_version": 2,
+        "calibration_type": "eye_to_hand_fixed_camera",
+        "camera_name": "agentview",
+        "camera": {
+            "logical_name": "agentview",
+            "serial_number": "327122072658",
+            "device_name": "Intel RealSense D435I",
+            "stream": "color",
+            "optical_frame": "color_optical_frame",
+            "optical_frame_convention": "x_right_y_down_z_forward",
+            "width": 1280,
+            "height": 720,
+            "fps": 30,
+            "saved_color_order": "BGR",
+            "pixels_flipped_180": false,
+            "intrinsic_matrix": [
+                [
+                    907.0126953125,
+                    0.0,
+                    651.739013671875
+                ],
+                [
+                    0.0,
+                    906.4219360351562,
+                    372.1768798828125
+                ],
+                [
+                    0.0,
+                    0.0,
+                    1.0
+                ]
+            ],
+            "distortion_model_realsense": "distortion.inverse_brown_conrady",
+            "distortion_model_opencv": "none_zero_distortion",
+            "distortion_coefficients": [
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0
+            ],
+            "identity_sha256": "3dded604ea14953882c5137f827b01690abdccec49cfd76d9ea305fc2da10bcc"
+        },
+        "target": {
+            "target_type": "aruco_gridboard",
+            "dictionary": "DICT_5X5_50",
+            "markers_x": 3,
+            "markers_y": 4,
+            "first_marker_id": 0,
+            "marker_ids": [
+                0,
+                1,
+                2,
+                3,
+                4,
+                5,
+                6,
+                7,
+                8,
+                9,
+                10,
+                11
+            ],
+            "marker_length": 0.035,
+            "marker_separation": 0.0035,
+            "minimum_markers": 4,
+            "max_reprojection_error_px": 2.0,
+            "metric_extent": {
+                "width": 0.11200000000000002,
+                "height": 0.15050000000000002,
+                "units": "meters"
+            },
+            "identity_sha256": "203bfed7d9df90bb9ec561277ebe6483366ec683fd5bc85f8fbccecffcf20100"
+        },
+        "matrix_conventions": {
+            "base_T_gripper": "point_base = base_T_gripper @ point_gripper",
+            "camera_T_board": "point_camera = camera_T_board @ point_board",
+            "matrix_layout": "row_major"
+        },
+        "dataset_id": "533b2889-e9bf-4312-9548-a786c836f4a9",
+        "created_at_utc": "2026-07-14T00:43:29.303860+00:00",
+        "capture_manifest_sha256": "6d280a4a67a8bb669810fd74d23beb8080bcaa24115eb3bf495c750f7df09452"
+    },
+    "matrix_conventions": {
+        "base_T_camera": "point_base = base_T_camera @ point_camera",
+        "camera_T_base": "point_camera = camera_T_base @ point_base",
+        "gripper_T_board": "point_gripper = gripper_T_board @ point_board",
+        "matrix_layout": "row_major",
+        "opencv_eye_to_hand_note": "Full base_T_gripper poses were inverted before cv2.calibrateHandEye; camera_T_board poses were not inverted."
+    },
+    "computed_at": "2026-07-14T00:46:57.152384+00:00"
+}

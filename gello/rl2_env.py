@@ -130,13 +130,16 @@ class RobotEnv:
         observations["joint_positions"] = np.array(
             robot_obs["joint_positions"], copy=True
         )
+        if "joint_velocities" in robot_obs:
+            observations["joint_velocities"] = np.array(
+                robot_obs["joint_velocities"], copy=True
+            )
         observations["eef_pos"] = np.array(robot_obs["eef_pos"], copy=True)
         observations["eef_quat"] = np.array(robot_obs["eef_quat"], copy=True)
         observations["eef_axis_angle"] = np.array(
             robot_obs["eef_axis_angle"], copy=True
         )
         observations["eef_pose"] = np.array(robot_obs["eef_pose"], copy=True)
-        # observations["joint_velocities"] = robot_obs["joint_velocities"]
         # observations["ee_pos_quat"] = robot_obs["ee_pos_quat"]
         observations["gripper_position"] = np.array(
             robot_obs["gripper_position"], copy=True

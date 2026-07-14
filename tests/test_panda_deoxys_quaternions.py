@@ -32,6 +32,46 @@ class PandaDeoxysQuaternionTest(unittest.TestCase):
 
         np.testing.assert_allclose(actual, expected, atol=1e-12)
 
+    def test_close_is_idempotent_and_releases_both_interfaces(self):
+        class FakeRobotInterface:
+            def __init__(self):
+                self.close_count = 0
+
+            def close(self):
+                self.close_count += 1
+
+        class FakeGripperInterface:
+            def __init__(self):
+                self.shutdown_count = 0
+
+            def shutdown(self):
+                self.shutdown_count += 1
+
+        robot = PandaRobot.__new__(PandaRobot)
+        robot._closed = False
+        robot.robot_interface = FakeRobotInterface()
+        robot.gripper_interface = FakeGripperInterface()
+
+        robot.close()
+        robot.close()
+
+        self.assertEqual(robot.robot_interface.close_count, 1)
+        self.assertEqual(robot.gripper_interface.shutdown_count, 1)
+
+    def test_wait_until_ready_checks_arm_and_franka_gripper(self):
+        class FakeRobotInterface:
+            _state_buffer = [object()]
+            _gripper_state_buffer = [object()]
+
+        robot = PandaRobot.__new__(PandaRobot)
+        robot.robot_interface = FakeRobotInterface()
+        robot.gripper_type = "franka"
+        robot.wait_until_ready(timeout_seconds=0.01)
+
+        robot.robot_interface._gripper_state_buffer = []
+        with self.assertRaisesRegex(TimeoutError, "Franka gripper"):
+            robot.wait_until_ready(timeout_seconds=0.01)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -29,6 +29,8 @@ class PandaRobot(Robot):
             self, 
             controller_type,
             gripper_type="franka",
+            *,
+            reset_on_init=True,
             # robot_ip: str = "100.97.47.74",
         ):
 
@@ -41,6 +43,7 @@ class PandaRobot(Robot):
         #     ip_address="localhost",
         # )
 
+        self._closed = False
         print(f"Using config at : {os.path.join(config_root)} charmander.yml")
         self.robot_interface = FrankaInterface(
             general_cfg_file=os.path.join(config_root, "charmander.yml"), # TODO check
@@ -97,7 +100,8 @@ class PandaRobot(Robot):
         # ]
 
 
-        self.reset() # self.robot.go_home()
+        if reset_on_init:
+            self.reset() # self.robot.go_home()
 
         # self.robot.start_joint_impedance()
         # self.gripper.goto(width=MAX_OPEN, speed=255, force=255)
@@ -105,6 +109,33 @@ class PandaRobot(Robot):
 
 
     
+    def wait_until_ready(self, timeout_seconds: float = 10.0) -> None:
+        """Wait for the first arm and Franka-gripper state packets."""
+        timeout_seconds = float(timeout_seconds)
+        if not np.isfinite(timeout_seconds) or timeout_seconds <= 0.0:
+            raise ValueError("timeout_seconds must be finite and positive")
+        deadline = time.monotonic() + timeout_seconds
+        while True:
+            arm_ready = bool(self.robot_interface._state_buffer)
+            gripper_ready = (
+                self.gripper_type != "franka"
+                or bool(self.robot_interface._gripper_state_buffer)
+            )
+            if arm_ready and gripper_ready:
+                return
+            if time.monotonic() >= deadline:
+                missing = []
+                if not arm_ready:
+                    missing.append("arm")
+                if not gripper_ready:
+                    missing.append("Franka gripper")
+                raise TimeoutError(
+                    "Timed out waiting for initial "
+                    + " and ".join(missing)
+                    + " state"
+                )
+            time.sleep(0.01)
+
     def reset(self):
 
         #TODO move this down below later
@@ -368,6 +399,33 @@ class PandaRobot(Robot):
             "eef_pose": np.array(eef_pos.tolist() + eef_quat.tolist()),
             "gripper_position": gripper_pos,
         }
+
+    def close(self) -> None:
+        """Stop Deoxys state handling and release the optional gripper port."""
+        if self._closed:
+            return
+        self._closed = True
+        errors = []
+
+        close_robot = getattr(self.robot_interface, "close", None)
+        if callable(close_robot):
+            try:
+                close_robot()
+            except BaseException as exc:
+                errors.append(exc)
+
+        if self.gripper_interface is not None:
+            shutdown_gripper = getattr(self.gripper_interface, "shutdown", None)
+            if callable(shutdown_gripper):
+                try:
+                    shutdown_gripper()
+                except BaseException as exc:
+                    errors.append(exc)
+
+        if errors:
+            raise RuntimeError(
+                f"Failed to close {len(errors)} PandaRobot resource(s)"
+            ) from errors[0]
 
 
 def main():

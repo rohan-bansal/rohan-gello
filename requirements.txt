@@ -2,6 +2,8 @@
 dm_control
 h5py
 numpy-quaternion
+open3d==0.19.0
+opencv-contrib-python>=4.8,<5
 Pillow
 pure-python-adb
 pygame
@@ -10,7 +12,9 @@ pyquaternion
 pyrealsense2
 pyserial
 pyspacemouse
+PyYAML>=6.0
 quaternion
+scipy>=1.11
 termcolor
 tyro
 ur-rtde

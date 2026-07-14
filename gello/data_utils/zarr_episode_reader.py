@@ -4,10 +4,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import cv2
 import numpy as np
 import zarr
+from scipy.spatial.transform import Rotation, Slerp
 
 
 @dataclass(frozen=True)
@@ -74,6 +76,29 @@ class GelloZarrEpisode:
     def camera_names(self) -> tuple[str, ...]:
         return tuple(sorted(self.root["cameras"].group_keys()))
 
+    def sample_position(self, sample_index: int) -> int:
+        """Resolve one recorder sample index to its unique storage row."""
+
+        if "time/sample_index" not in self.root:
+            raise KeyError("Episode has no canonical time/sample_index array")
+        indices = np.asarray(self.root["time/sample_index"][:], dtype=np.uint64)
+        matches = np.flatnonzero(indices == int(sample_index))
+        if matches.size == 0:
+            available = (
+                f"{int(indices.min())}..{int(indices.max())}"
+                if indices.size
+                else "none"
+            )
+            raise KeyError(
+                f"Recorder sample {sample_index} not found. "
+                f"Available sample range: {available}"
+            )
+        if matches.size != 1:
+            raise ValueError(
+                f"Recorder sample {sample_index} occurs {matches.size} times"
+            )
+        return int(matches[0])
+
     def _camera(self, camera: str):
         cameras = self.root["cameras"]
         if camera not in cameras:
@@ -99,6 +124,11 @@ class GelloZarrEpisode:
             raise KeyError(
                 f"Sample {sample_index} not found for {camera!r}. "
                 f"Available sample range: {available}"
+            )
+        if matches.size != 1:
+            raise ValueError(
+                f"Sample {sample_index} occurs {matches.size} times for "
+                f"camera {camera!r}"
             )
         return int(matches[0])
 
@@ -152,6 +182,275 @@ class GelloZarrEpisode:
         if "calibration" not in camera_group:
             raise KeyError(f"Camera {camera!r} has no calibration group")
         return camera_group["calibration"]
+
+    def camera_provenance(self, camera: str) -> dict[str, Any]:
+        """Return identity and optical-frame metadata for one camera."""
+
+        calibration = self._calibration(camera)
+        if "device" not in calibration:
+            raise KeyError(f"Camera {camera!r} calibration has no device metadata")
+        device = dict(calibration["device"].attrs)
+        serial_number = str(device.get("serial_number", ""))
+        if not serial_number:
+            raise ValueError(f"Camera {camera!r} has no serial number")
+        convention = str(
+            calibration.attrs.get("optical_frame_convention", "")
+        )
+        if convention != "x_right_y_down_z_forward":
+            raise ValueError(
+                f"Camera {camera!r} has unsupported optical convention "
+                f"{convention!r}"
+            )
+        color = calibration["streams/color"]
+        return {
+            "logical_name": camera,
+            "serial_number": serial_number,
+            "device_name": device.get("name"),
+            "stream": "color",
+            "optical_frame": "color_optical_frame",
+            "optical_frame_convention": convention,
+            "color_width": int(color.attrs.get("width", 0)),
+            "color_height": int(color.attrs.get("height", 0)),
+        }
+
+    def robot_base_t_gripper(self, sample_index: int) -> np.ndarray:
+        """Load ``base_T_gripper`` for a recorder-wide sample index."""
+
+        state = self.root.get("robot/state")
+        if state is None or "eef_pos" not in state or "eef_quat" not in state:
+            raise KeyError("Episode has no robot end-effector pose arrays")
+        row = self.sample_position(sample_index)
+        position = np.asarray(state["eef_pos"][row], dtype=np.float64)
+        quaternion = np.asarray(state["eef_quat"][row], dtype=np.float64)
+        if position.shape != (3,) or quaternion.shape != (4,):
+            raise ValueError("Robot EEF position/quaternion have invalid shapes")
+        if not np.all(np.isfinite(position)) or not np.all(
+            np.isfinite(quaternion)
+        ):
+            raise ValueError("Robot EEF pose contains non-finite values")
+        norm = float(np.linalg.norm(quaternion))
+        if norm < 1e-9:
+            raise ValueError("Robot EEF quaternion has zero norm")
+        transform = np.eye(4, dtype=np.float64)
+        transform[:3, :3] = Rotation.from_quat(
+            quaternion / norm
+        ).as_matrix()
+        transform[:3, 3] = position
+        return transform
+
+    def robot_base_t_gripper_at_wall_time(
+        self,
+        wall_time_ns: int,
+        max_bracket_interval_ns: int = 75_000_000,
+    ) -> tuple[np.ndarray, dict[str, Any]]:
+        """Interpolate the recorded EEF trajectory at a global wall time.
+
+        Robot state reads do not include a device timestamp. The read-start
+        timestamp is the closest recorded time reference for the cached Franka
+        state, so translation is linearly interpolated and orientation uses
+        quaternion SLERP between adjacent recorder samples.
+        """
+
+        target_ns = int(wall_time_ns)
+        if target_ns <= 0:
+            raise ValueError("Robot interpolation wall_time_ns must be positive")
+        max_interval_ns = int(max_bracket_interval_ns)
+        if max_interval_ns <= 0:
+            raise ValueError("max_bracket_interval_ns must be positive")
+        state = self.root.get("robot/state")
+        timing = self.root.get("time")
+        if state is None or timing is None:
+            raise KeyError("Episode has no robot state/time groups")
+        required_state = ("eef_pos", "eef_quat")
+        required_time = (
+            "robot_read_start_wall_time_ns",
+            "robot_read_end_wall_time_ns",
+            "sample_index",
+        )
+        if any(name not in state for name in required_state) or any(
+            name not in timing for name in required_time
+        ):
+            raise KeyError("Episode lacks timestamped robot EEF poses")
+
+        timestamps = np.asarray(
+            timing["robot_read_start_wall_time_ns"][:], dtype=np.int64
+        )
+        read_end_timestamps = np.asarray(
+            timing["robot_read_end_wall_time_ns"][:], dtype=np.int64
+        )
+        sample_indices = np.asarray(timing["sample_index"][:], dtype=np.uint64)
+        positions = np.asarray(state["eef_pos"][:], dtype=np.float64)
+        quaternions = np.asarray(state["eef_quat"][:], dtype=np.float64)
+        count = len(timestamps)
+        if count == 0:
+            raise ValueError("Episode has no timestamped robot poses")
+        if (
+            read_end_timestamps.shape != (count,)
+            or sample_indices.shape != (count,)
+            or positions.shape != (count, 3)
+            or quaternions.shape != (count, 4)
+        ):
+            raise ValueError("Timestamped robot pose arrays have inconsistent shapes")
+        if not np.all(np.isfinite(positions)) or not np.all(
+            np.isfinite(quaternions)
+        ):
+            raise ValueError("Timestamped robot poses contain non-finite values")
+        if np.any(np.diff(timestamps) <= 0):
+            raise ValueError("Robot read timestamps must be strictly increasing")
+        if np.any(read_end_timestamps < timestamps):
+            raise ValueError("Robot read end precedes its start timestamp")
+        quaternion_norms = np.linalg.norm(quaternions, axis=1)
+        if np.any(quaternion_norms < 1e-9):
+            raise ValueError("Timestamped robot pose has a zero quaternion")
+        quaternions = quaternions / quaternion_norms[:, None]
+
+        upper = int(np.searchsorted(timestamps, target_ns, side="left"))
+        if target_ns < timestamps[0] or target_ns > timestamps[-1]:
+            raise ValueError(
+                "Wrist exposure is outside the recorded robot-pose time range"
+            )
+        if timestamps[upper] == target_ns:
+            lower = upper
+        else:
+            lower = upper - 1
+
+        if lower == upper:
+            interval_ns = 0
+            fraction = 0.0
+            position = positions[lower]
+            rotation = Rotation.from_quat(quaternions[lower]).as_matrix()
+            method = "exact_robot_read"
+        else:
+            interval_ns = int(timestamps[upper] - timestamps[lower])
+            if interval_ns > max_interval_ns:
+                raise ValueError(
+                    "Robot-pose bracket is too wide for safe interpolation: "
+                    f"{interval_ns / 1e6:.3f} ms > "
+                    f"{max_interval_ns / 1e6:.3f} ms"
+                )
+            fraction = float(target_ns - timestamps[lower]) / interval_ns
+            position = (
+                (1.0 - fraction) * positions[lower]
+                + fraction * positions[upper]
+            )
+            rotations = Rotation.from_quat(
+                np.stack([quaternions[lower], quaternions[upper]])
+            )
+            rotation = Slerp([0.0, 1.0], rotations)([fraction]).as_matrix()[0]
+            method = "linear_translation_quaternion_slerp"
+
+        transform = np.eye(4, dtype=np.float64)
+        transform[:3, :3] = rotation
+        transform[:3, 3] = position
+        rows = [lower] if lower == upper else [lower, upper]
+        alignment = {
+            "available": True,
+            "method": method,
+            "target_wall_time_ns": target_ns,
+            "robot_pose_time_reference": "robot_read_start_wall_time_ns",
+            "time_reference_is_host_access_proxy": True,
+            "max_bracket_interval_ns": max_interval_ns,
+            "bracket_interval_ns": interval_ns,
+            "source_rows": rows,
+            "source_sample_indices": [int(sample_indices[row]) for row in rows],
+            "source_wall_time_ns": [int(timestamps[row]) for row in rows],
+            "source_robot_read_duration_ns": [
+                int(read_end_timestamps[row] - timestamps[row]) for row in rows
+            ],
+            "interpolation_fraction": fraction,
+            "target_minus_nearest_robot_read_ns": int(
+                target_ns
+                - timestamps[
+                    min(rows, key=lambda row: abs(int(timestamps[row]) - target_ns))
+                ]
+            ),
+        }
+        return transform, alignment
+
+    def robot_state(self, sample_index: int) -> dict[str, Any]:
+        """Return a JSON-safe robot state for an exact recorder sample."""
+
+        row = self.sample_position(sample_index)
+        state = self.root.get("robot/state")
+        if state is None:
+            raise KeyError("Episode has no robot/state group")
+        required = (
+            "joint_positions",
+            "eef_pos",
+            "eef_quat",
+            "eef_axis_angle",
+            "eef_pose",
+            "gripper_position",
+        )
+        missing = [name for name in required if name not in state]
+        if missing:
+            raise KeyError("Robot state is missing: " + ", ".join(missing))
+        values = {
+            name: np.asarray(state[name][row], dtype=np.float64)
+            for name in required
+        }
+        expected_shapes = {
+            "joint_positions": (7,),
+            "eef_pos": (3,),
+            "eef_quat": (4,),
+            "eef_axis_angle": (3,),
+            "eef_pose": (7,),
+        }
+        for name, shape in expected_shapes.items():
+            if values[name].shape != shape or not np.all(
+                np.isfinite(values[name])
+            ):
+                raise ValueError(f"Robot state {name} must have shape {shape}")
+        gripper = values["gripper_position"].reshape(-1)
+        if gripper.size != 1 or not np.isfinite(gripper[0]):
+            raise ValueError("Robot gripper_position must be one finite value")
+        expected_eef_pose = np.concatenate(
+            [values["eef_pos"], values["eef_quat"]]
+        )
+        if not np.allclose(
+            values["eef_pose"], expected_eef_pose, rtol=0.0, atol=1e-8
+        ):
+            raise ValueError("Robot eef_pose disagrees with eef_pos/eef_quat")
+        base_t_gripper = self.robot_base_t_gripper(sample_index)
+        return {
+            "sample_index": int(sample_index),
+            "source_row": row,
+            "joint_positions_rad": values["joint_positions"].tolist(),
+            "eef_position_m": values["eef_pos"].tolist(),
+            "eef_quaternion_xyzw": values["eef_quat"].tolist(),
+            "eef_axis_angle_rad": values["eef_axis_angle"].tolist(),
+            "eef_pose_xyz_xyzw": values["eef_pose"].tolist(),
+            "gripper_position": float(gripper[0]),
+            "base_T_gripper": base_t_gripper.tolist(),
+            "matrix_layout": "row_major",
+            "transform_equation": (
+                "point_base = base_T_gripper @ point_gripper"
+            ),
+        }
+
+    def camera_timestamps(
+        self, camera: str, sample_index: int
+    ) -> dict[str, Any]:
+        """Return timestamps/frame numbers for one exact camera sample."""
+
+        row = self.frame_position(camera, sample_index)
+        timestamps = self._camera(camera)["timestamps"]
+        result: dict[str, Any] = {"source_row": row}
+        for name in timestamps.array_keys():
+            value = np.asarray(timestamps[name][row]).item()
+            result[name] = value
+        result["timestamp_domains"] = dict(timestamps.attrs)
+        return result
+
+    def time_record(self, sample_index: int) -> dict[str, int]:
+        """Return recorder/robot timing for one exact sample."""
+
+        row = self.sample_position(sample_index)
+        timing = self.root["time"]
+        return {
+            name: int(np.asarray(timing[name][row]).item())
+            for name in timing.array_keys()
+        }
 
     def stream_intrinsics(self, camera: str, stream: str) -> CameraIntrinsics:
         calibration = self._calibration(camera)
