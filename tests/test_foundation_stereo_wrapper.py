@@ -9,6 +9,7 @@ import numpy as np
 
 from scripts.run_foundation_stereo import (
     POINTCLOUD_METADATA_FILENAME,
+    _dual_metadata,
     build_command,
     merge_base_clouds,
     prepare_dual_runs,
@@ -473,7 +474,7 @@ class FoundationStereoWrapperTest(unittest.TestCase):
             self.assertNotEqual(prepared[0].left_file, prepared[1].left_file)
             self.assertNotEqual(prepared[0].output_dir, prepared[1].output_dir)
 
-    def test_merges_base_clouds_without_reapplying_camera_transforms(self):
+    def test_merge_prefers_wrist_points_within_overlap_radius(self):
         with tempfile.TemporaryDirectory() as directory:
             fixture = self._dual_fixture(Path(directory))
             frame, calibrations, output = fixture[:3]
@@ -493,16 +494,30 @@ class FoundationStereoWrapperTest(unittest.TestCase):
                     )
 
             agent_points = np.array(
-                [[0.61, -0.12, 0.03], [0.42, 0.25, 0.18]], dtype=np.float64
+                [
+                    [0.50, -0.10, 0.20],
+                    [0.507, -0.10, 0.20],
+                    [0.511, -0.10, 0.20],
+                    [0.12, 0.25, 0.18],
+                ],
+                dtype=np.float64,
             )
             agent_colors = np.array(
-                [[1.0, 0.0, 0.25], [0.1, 0.8, 0.3]], dtype=np.float64
+                [
+                    [1.0, 0.0, 0.25],
+                    [0.1, 0.8, 0.3],
+                    [0.7, 0.2, 0.4],
+                    [0.3, 0.6, 0.9],
+                ],
+                dtype=np.float64,
             )
             wrist_points = np.array(
-                [[0.37, -0.04, 0.11]], dtype=np.float64
+                [[0.50, -0.10, 0.20], [0.37, -0.04, 0.11]],
+                dtype=np.float64,
             )
             wrist_colors = np.array(
-                [[0.0, 0.2, 1.0]], dtype=np.float64
+                [[0.0, 0.2, 1.0], [0.9, 0.4, 0.1]],
+                dtype=np.float64,
             )
             clouds = {
                 "agentview": Cloud(agent_points, agent_colors),
@@ -538,13 +553,22 @@ class FoundationStereoWrapperTest(unittest.TestCase):
                 return_value=fake_o3d,
             ):
                 counts, combined, sources = merge_base_clouds(
-                    prepared, combined_path
+                    prepared, combined_path, overlap_radius_m=0.01
                 )
 
-            expected_points = np.concatenate((agent_points, wrist_points))
-            expected_colors = np.concatenate((agent_colors, wrist_colors))
+            expected_points = np.concatenate((agent_points[2:], wrist_points))
+            expected_colors = np.concatenate((agent_colors[2:], wrist_colors))
             self.assertEqual(
-                counts, {"agentview": 2, "wrist": 1, "combined": 3}
+                counts,
+                {
+                    "agentview": 4,
+                    "wrist": 2,
+                    "agentview_retained": 2,
+                    "agentview_removed_by_wrist_overlap": 2,
+                    "wrist_retained": 2,
+                    "combined": 4,
+                    "overlap_radius_m": 0.01,
+                },
             )
             np.testing.assert_array_equal(combined.points, expected_points)
             np.testing.assert_array_equal(combined.colors, expected_colors)
@@ -556,6 +580,75 @@ class FoundationStereoWrapperTest(unittest.TestCase):
             self.assertEqual(combined_path.read_bytes(), b"combined")
             self.assertFalse(written["write_ascii"])
             self.assertTrue(written["compressed"])
+
+    def test_merge_rejects_invalid_overlap_radius_before_reading_clouds(self):
+        with tempfile.TemporaryDirectory() as directory:
+            fixture = self._dual_fixture(Path(directory))
+            frame, calibrations, output = fixture[:3]
+            environment = fixture[-1]
+            with mock.patch.dict("os.environ", environment, clear=False):
+                prepared, _, _ = prepare_dual_runs(
+                    frame, calibrations, output
+                )
+
+            with mock.patch(
+                "scripts.run_foundation_stereo._import_open3d"
+            ) as import_open3d:
+                for invalid_radius in (0.0, -0.01, np.nan, np.inf):
+                    with self.subTest(overlap_radius_m=invalid_radius):
+                        with self.assertRaisesRegex(
+                            ValueError, "overlap_radius_m"
+                        ):
+                            merge_base_clouds(
+                                prepared,
+                                output / "combined_base.ply",
+                                overlap_radius_m=invalid_radius,
+                            )
+            import_open3d.assert_not_called()
+
+    def test_dual_metadata_records_wrist_priority_merge_counts(self):
+        with tempfile.TemporaryDirectory() as directory:
+            fixture = self._dual_fixture(Path(directory))
+            frame, calibrations, output = fixture[:3]
+            environment = fixture[-1]
+            with mock.patch.dict("os.environ", environment, clear=False):
+                prepared, base_t_gripper, manifest = prepare_dual_runs(
+                    frame, calibrations, output
+                )
+
+            counts = {
+                "agentview": 120,
+                "wrist": 80,
+                "agentview_retained": 95,
+                "agentview_removed_by_wrist_overlap": 25,
+                "wrist_retained": 80,
+                "combined": 175,
+                "overlap_radius_m": 0.01,
+            }
+            metadata = _dual_metadata(
+                prepared,
+                manifest,
+                base_t_gripper,
+                commands=[[], []],
+                status="complete",
+                z_far_m=2.0,
+                overlap_radius_m=0.01,
+                counts=counts,
+            )
+
+            self.assertEqual(metadata["pointcloud"]["combined_point_count"], 175)
+            self.assertEqual(
+                metadata["pointcloud"]["merge"],
+                {
+                    "policy": "wrist_priority_nearest_neighbor",
+                    "overlap_radius_m": 0.01,
+                    "agentview_input_count": 120,
+                    "agentview_retained_count": 95,
+                    "agentview_removed_by_wrist_overlap": 25,
+                    "wrist_input_count": 80,
+                    "wrist_retained_count": 80,
+                },
+            )
 
     def test_merge_rejects_a_cloud_without_complete_rgb_colors(self):
         with tempfile.TemporaryDirectory() as directory:
