@@ -38,6 +38,7 @@ def main():
     robot_interface = FrankaInterface(
         config_root + f"/{args.interface_cfg}", use_visualizer=False
     )
+    print(robot_interface._state_buffer)
     controller_cfg = YamlConfig(config_root + f"/{args.controller_cfg}").as_easydict()
 
     controller_type = "JOINT_POSITION"
