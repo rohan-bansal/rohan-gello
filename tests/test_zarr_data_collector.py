@@ -63,12 +63,8 @@ class ZarrDataCollectorTest(unittest.TestCase):
             "agentview_rgb": rgb,
             "agentview_image": rgb,
             "agentview_depth": np.full((12, 16), index, dtype=np.uint16),
-            "agentview_infrared_left": np.full(
-                (12, 16), index, dtype=np.uint8
-            ),
-            "agentview_infrared_right": np.full(
-                (12, 16), index + 1, dtype=np.uint8
-            ),
+            "agentview_infrared_left": np.full((12, 16), index, dtype=np.uint8),
+            "agentview_infrared_right": np.full((12, 16), index + 1, dtype=np.uint8),
             "agentview_read_wall_time_ns": 1000 + index,
             "agentview_read_monotonic_time_ns": 2000 + index,
             "agentview_rgb_timestamp_ms": float(index),
@@ -96,9 +92,7 @@ class ZarrDataCollectorTest(unittest.TestCase):
                     "force_xyz": np.asarray(
                         [index, index + 1, index + 2], dtype=np.int32
                     ),
-                    "taxels": np.asarray(
-                        [[1, 2, 3], [4, 5, 6]], dtype=np.int16
-                    ),
+                    "taxels": np.asarray([[1, 2, 3], [4, 5, 6]], dtype=np.int16),
                 }
             },
         }
@@ -109,6 +103,24 @@ class ZarrDataCollectorTest(unittest.TestCase):
             "control_enabled": index % 2,
             "action_command_wall_time_ns": 500 + index,
             "action_command_monotonic_time_ns": 600 + index,
+        }
+
+    def _alignment(self, index):
+        transform = np.eye(4, dtype=np.float64)
+        transform[:3, 3] = [0.1 * index, 0.2, 0.3]
+        target = 1_000_000_010 + 20 * index
+        return {
+            "base_T_gripper": transform,
+            "target_wall_time_ns": target,
+            "source_before_wall_time_ns": target - 10,
+            "source_after_wall_time_ns": target + 10,
+            "bracket_interval_ns": 20,
+            "interpolation_fraction": 0.5,
+            "source_before_frame": 2 * index,
+            "source_after_frame": 2 * index + 1,
+            "source_before_device_time_s": 4.0 + index,
+            "source_after_device_time_s": 4.01 + index,
+            "method": "linear_translation_quaternion_slerp",
         }
 
     def test_writes_multimodal_episode_incrementally(self):
@@ -122,9 +134,7 @@ class ZarrDataCollectorTest(unittest.TestCase):
             collector.start_episode(
                 {"task": "test"},
                 camera_calibrations={"agentview": self._camera_calibration()},
-                tactile_metadata={
-                    "m2324_0": {"model": "M2324-Core", "taxel_count": 2}
-                },
+                tactile_metadata={"m2324_0": {"model": "M2324-Core", "taxel_count": 2}},
             )
             for index in range(3):
                 collector.collect(self._sample(index))
@@ -135,6 +145,12 @@ class ZarrDataCollectorTest(unittest.TestCase):
             self.assertEqual(root.attrs["status"], "complete")
             self.assertEqual(root.attrs["sample_count"], 3)
             self.assertEqual(root["control/action_delta"].shape, (3, 7))
+            self.assertEqual(
+                root["control"].attrs["action_absolute_encoding"],
+                "xyz_m_rotvec_rad_logical_gripper",
+            )
+            self.assertTrue(root["control"].attrs["action_absolute_replayable"])
+            self.assertFalse(root["control"].attrs["action_delta_replayable"])
             self.assertEqual(root["robot/state/joint_positions"].shape, (3, 7))
             np.testing.assert_array_equal(
                 root["time/observation_end_wall_time_ns"][:], [300, 301, 302]
@@ -178,9 +194,7 @@ class ZarrDataCollectorTest(unittest.TestCase):
             )
 
             offsets = root["cameras/agentview/rgb/offsets"][:]
-            payload = root["cameras/agentview/rgb/data"][
-                offsets[0] : offsets[1]
-            ]
+            payload = root["cameras/agentview/rgb/data"][offsets[0] : offsets[1]]
             decoded = cv2.imdecode(payload, cv2.IMREAD_COLOR)
             self.assertEqual(decoded.shape, (12, 16, 3))
 
@@ -220,9 +234,78 @@ class ZarrDataCollectorTest(unittest.TestCase):
                 collector.end_episode(success=True)
             with self.assertRaisesRegex(RuntimeError, "Zarr writer failed"):
                 collector.close()
-            self.assertEqual(
-                len(list(Path(temp_dir).glob("*.zarr.partial"))), 1
+            self.assertEqual(len(list(Path(temp_dir).glob("*.zarr.partial"))), 1)
+
+    def test_writes_async_wrist_alignment_for_every_transition(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            collector = ZarrDataCollector(temp_dir, flush_freq=1)
+            collector.start_episode(
+                {"env_kwargs": {"acquisition_mode": "async_timestamped_snapshots"}}
             )
+            for index in range(2):
+                sample = self._sample(index)
+                sample["obs"]["wrist_left_ir_robot_alignment"] = self._alignment(index)
+                sample["obs"]["robot_state_timing"] = {
+                    "packet_wall_time_ns": 10_000 + index,
+                    "packet_monotonic_time_ns": 20_000 + index,
+                    "robot_frame": 100 + index,
+                    "device_time_s": 30.0 + 0.01 * index,
+                }
+                collector.collect(sample)
+            episode_path = collector.end_episode(success=True)
+            collector.close()
+
+            root = zarr.open_group(str(episode_path), mode="r")
+            self.assertEqual(
+                root.attrs["acquisition_mode"],
+                "async_timestamped_snapshots",
+            )
+            alignment = root["robot/wrist_left_ir_alignment"]
+            self.assertEqual(alignment["base_T_gripper"].shape, (2, 4, 4))
+            np.testing.assert_array_equal(alignment["sample_index"][:], [0, 1])
+            np.testing.assert_array_equal(alignment["source_before_frame"][:], [0, 2])
+            self.assertEqual(
+                list(alignment["method"][:]),
+                [
+                    "linear_translation_quaternion_slerp",
+                    "linear_translation_quaternion_slerp",
+                ],
+            )
+            self.assertEqual(alignment.attrs["target_camera"], "wrist")
+            robot_timestamps = root["robot/timestamps"]
+            np.testing.assert_array_equal(
+                robot_timestamps["robot_frame"][:], [100, 101]
+            )
+            np.testing.assert_allclose(
+                robot_timestamps["device_time_s"][:], [30.0, 30.01]
+            )
+            self.assertEqual(
+                robot_timestamps.attrs["host_time_mapping"],
+                "device_time_sliding_min_with_receipt_fallback",
+            )
+            self.assertEqual(alignment.attrs["target_stream"], "infrared_left")
+            self.assertEqual(
+                alignment.attrs["timestamp_domain"],
+                "timestamp_domain.global_time",
+            )
+            self.assertTrue(alignment.attrs["host_time_proxy"])
+            self.assertEqual(
+                alignment.attrs["transform_equation"],
+                "point_base = base_T_gripper @ point_gripper",
+            )
+
+    def test_async_episode_rejects_missing_wrist_alignment(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            collector = ZarrDataCollector(temp_dir)
+            collector.start_episode(
+                {"env_kwargs": {"acquisition_mode": "async_timestamped_snapshots"}}
+            )
+            with self.assertRaisesRegex(
+                ValueError, "requires wrist_left_ir_robot_alignment"
+            ):
+                collector.collect(self._sample(0))
+            collector.end_episode(success=False)
+            collector.close()
 
 
 if __name__ == "__main__":

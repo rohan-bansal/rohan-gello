@@ -32,6 +32,54 @@ class PandaDeoxysQuaternionTest(unittest.TestCase):
 
         np.testing.assert_allclose(actual, expected, atol=1e-12)
 
+    def test_absolute_osc_accepts_numpy_action(self):
+        class FakeRobotInterface:
+            last_eef_pose = np.eye(4)
+
+            def __init__(self):
+                self.control_calls = []
+
+            def control(self, *, controller_type, action, controller_cfg):
+                self.control_calls.append(
+                    (controller_type, np.asarray(action).copy(), controller_cfg)
+                )
+
+        robot = PandaRobot.__new__(PandaRobot)
+        robot.robot_interface = FakeRobotInterface()
+        robot.controller_type = "OSC_POSE"
+        robot.controller_cfg = {"is_delta": False}
+        robot.delta_control = False
+        robot.gripper_type = "franka"
+
+        half_sqrt_two = np.sqrt(0.5)
+        numpy_action = np.array(
+            [0.4, -0.1, 0.3, 0.0, 0.0, half_sqrt_two, half_sqrt_two, 0.33]
+        )
+        _, absolute_action = robot.step(numpy_action)
+
+        self.assertEqual(len(robot.robot_interface.control_calls), 1)
+        controller_type, control_action, controller_cfg = (
+            robot.robot_interface.control_calls[0]
+        )
+        self.assertEqual(controller_type, "OSC_POSE")
+        self.assertIs(controller_cfg, robot.controller_cfg)
+        self.assertEqual(control_action.shape, (7,))
+        np.testing.assert_allclose(control_action[:3], numpy_action[:3])
+        np.testing.assert_allclose(
+            control_action[3:6], [0.0, 0.0, np.pi / 2.0], atol=1e-12
+        )
+        self.assertAlmostEqual(
+            control_action[-1],
+            PandaRobot._normalized_gripper_to_franka_action(numpy_action[-1]),
+        )
+        np.testing.assert_allclose(
+            absolute_action,
+            np.concatenate(
+                [numpy_action[:3], [0.0, 0.0, np.pi / 2.0], numpy_action[-1:]]
+            ),
+            atol=1e-12,
+        )
+
     def test_close_is_idempotent_and_releases_both_interfaces(self):
         class FakeRobotInterface:
             def __init__(self):

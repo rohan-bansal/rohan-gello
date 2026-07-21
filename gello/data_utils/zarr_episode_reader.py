@@ -238,6 +238,212 @@ class GelloZarrEpisode:
         transform[:3, 3] = position
         return transform
 
+    def robot_packet_timing(self, sample_index: int) -> dict[str, Any]:
+        """Load packet identity and mapped host time for an async robot row."""
+
+        group = self.root.get("robot/timestamps")
+        if group is None:
+            raise KeyError("Episode has no asynchronous robot packet timing")
+        required = (
+            "sample_index",
+            "packet_wall_time_ns",
+            "packet_monotonic_time_ns",
+            "robot_frame",
+            "device_time_s",
+        )
+        missing = [name for name in required if name not in group]
+        if missing:
+            raise KeyError(
+                "Robot packet timing is missing: " + ", ".join(missing)
+            )
+        sample_indices = np.asarray(group["sample_index"][:], dtype=np.uint64)
+        count = sample_indices.shape[0]
+        if any(group[name].shape != (count,) for name in required[1:]):
+            raise ValueError("Robot packet timing arrays have inconsistent shapes")
+        matches = np.flatnonzero(sample_indices == int(sample_index))
+        if matches.size == 0:
+            raise KeyError(f"No robot packet timing for sample {sample_index}")
+        if matches.size != 1:
+            raise ValueError(
+                f"Robot packet timing sample {sample_index} occurs "
+                f"{matches.size} times"
+            )
+        row = int(matches[0])
+        result = {
+            "sample_index": int(sample_index),
+            "source_row": row,
+            "packet_wall_time_ns": int(group["packet_wall_time_ns"][row]),
+            "packet_monotonic_time_ns": int(
+                group["packet_monotonic_time_ns"][row]
+            ),
+            "robot_frame": int(group["robot_frame"][row]),
+            "device_time_s": float(group["device_time_s"][row]),
+            "packet_source": str(group.attrs.get("packet_source", "")),
+            "device_clock": str(group.attrs.get("device_clock", "")),
+            "host_time_mapping": str(
+                group.attrs.get("host_time_mapping", "")
+            ),
+            "host_time_is_proxy": bool(
+                group.attrs.get("host_time_is_proxy", False)
+            ),
+        }
+        if (
+            result["packet_wall_time_ns"] <= 0
+            or result["packet_monotonic_time_ns"] <= 0
+            or result["robot_frame"] < 0
+            or not np.isfinite(result["device_time_s"])
+            or result["device_time_s"] < 0.0
+        ):
+            raise ValueError("Robot packet timing contains invalid values")
+        return result
+
+    def wrist_left_ir_robot_alignment(
+        self, sample_index: int
+    ) -> tuple[np.ndarray, dict[str, Any]]:
+        """Load the robot pose pre-aligned to one wrist left-IR exposure.
+
+        New asynchronous episodes record this pose directly from the bounded
+        robot-state history used at acquisition time. ``sample_index`` is
+        resolved through the alignment group's own index array so sparse data
+        remains unambiguous in legacy/partially augmented stores.
+        """
+
+        path = "robot/wrist_left_ir_alignment"
+        group = self.root.get(path)
+        if group is None:
+            raise KeyError("Episode has no stored wrist left-IR robot alignment")
+        required_attrs = {
+            "target_camera": "wrist",
+            "target_stream": "infrared_left",
+            "timestamp_domain": "timestamp_domain.global_time",
+            "host_time_proxy": True,
+            "transform_equation": (
+                "point_base = base_T_gripper @ point_gripper"
+            ),
+        }
+        for name, expected in required_attrs.items():
+            actual = group.attrs.get(name)
+            if actual != expected:
+                raise ValueError(
+                    f"Invalid wrist alignment attribute {name}: "
+                    f"{actual!r} != {expected!r}"
+                )
+        required_arrays = (
+            "sample_index",
+            "base_T_gripper",
+            "target_wall_time_ns",
+            "source_before_wall_time_ns",
+            "source_after_wall_time_ns",
+            "bracket_interval_ns",
+            "interpolation_fraction",
+            "source_before_frame",
+            "source_after_frame",
+            "source_before_device_time_s",
+            "source_after_device_time_s",
+            "method",
+        )
+        missing = [name for name in required_arrays if name not in group]
+        if missing:
+            raise KeyError(
+                "Stored wrist left-IR alignment is missing: "
+                + ", ".join(missing)
+            )
+        sample_indices = np.asarray(group["sample_index"][:], dtype=np.uint64)
+        count = sample_indices.shape[0]
+        for name in required_arrays[1:]:
+            if group[name].shape[0] != count:
+                raise ValueError(
+                    f"Stored wrist alignment array {name} has "
+                    f"{group[name].shape[0]} rows; expected {count}"
+                )
+        matches = np.flatnonzero(sample_indices == int(sample_index))
+        if matches.size == 0:
+            raise KeyError(
+                f"No stored wrist left-IR robot alignment for sample "
+                f"{sample_index}"
+            )
+        if matches.size != 1:
+            raise ValueError(
+                f"Stored wrist left-IR alignment sample {sample_index} "
+                f"occurs {matches.size} times"
+            )
+        row = int(matches[0])
+        transform = np.asarray(group["base_T_gripper"][row], dtype=np.float64)
+        if transform.shape != (4, 4) or not np.all(np.isfinite(transform)):
+            raise ValueError("Stored wrist base_T_gripper must be a finite 4x4")
+        if not np.allclose(
+            transform[3], [0.0, 0.0, 0.0, 1.0], rtol=0.0, atol=1e-8
+        ):
+            raise ValueError(
+                "Stored wrist base_T_gripper has an invalid homogeneous row"
+            )
+        rotation = transform[:3, :3]
+        if not np.allclose(
+            rotation.T @ rotation, np.eye(3), rtol=0.0, atol=1e-6
+        ) or not np.isclose(
+            np.linalg.det(rotation), 1.0, rtol=0.0, atol=1e-6
+        ):
+            raise ValueError(
+                "Stored wrist base_T_gripper has an invalid rotation matrix"
+            )
+
+        def scalar(name: str, dtype: type) -> Any:
+            return dtype(np.asarray(group[name][row]).item())
+
+        target_ns = scalar("target_wall_time_ns", int)
+        before_ns = scalar("source_before_wall_time_ns", int)
+        after_ns = scalar("source_after_wall_time_ns", int)
+        interval_ns = scalar("bracket_interval_ns", int)
+        fraction = scalar("interpolation_fraction", float)
+        before_device_time = scalar("source_before_device_time_s", float)
+        after_device_time = scalar("source_after_device_time_s", float)
+        method = str(np.asarray(group["method"][row]).item())
+        if target_ns <= 0 or not (before_ns <= target_ns <= after_ns):
+            raise ValueError(
+                "Stored wrist alignment target is outside its source bracket"
+            )
+        if interval_ns < 0 or interval_ns != after_ns - before_ns:
+            raise ValueError(
+                "Stored wrist alignment bracket interval is inconsistent"
+            )
+        if not np.isfinite(fraction) or not 0.0 <= fraction <= 1.0:
+            raise ValueError(
+                "Stored wrist alignment interpolation fraction is invalid"
+            )
+        if (
+            not np.isfinite(before_device_time)
+            or not np.isfinite(after_device_time)
+            or after_device_time < before_device_time
+        ):
+            raise ValueError("Stored wrist alignment device times are invalid")
+        if not method:
+            raise ValueError("Stored wrist alignment method is empty")
+
+        alignment = {
+            "available": True,
+            "storage": "robot/wrist_left_ir_alignment",
+            "sample_index": int(sample_index),
+            "source_row": row,
+            "target_camera": "wrist",
+            "target_stream": "infrared_left",
+            "target_timestamp_domain": "timestamp_domain.global_time",
+            "target_wall_time_ns": target_ns,
+            "source_before_wall_time_ns": before_ns,
+            "source_after_wall_time_ns": after_ns,
+            "bracket_interval_ns": interval_ns,
+            "interpolation_fraction": fraction,
+            "source_before_frame": scalar("source_before_frame", int),
+            "source_after_frame": scalar("source_after_frame", int),
+            "source_before_device_time_s": before_device_time,
+            "source_after_device_time_s": after_device_time,
+            "method": method,
+            "robot_pose_time_reference": "host_wall_time_ns",
+            "time_reference_is_host_access_proxy": True,
+            "matrix_layout": str(group.attrs.get("matrix_layout", "row_major")),
+            "transform_equation": required_attrs["transform_equation"],
+        }
+        return transform, alignment
+
     def robot_base_t_gripper_at_wall_time(
         self,
         wall_time_ns: int,
@@ -412,7 +618,7 @@ class GelloZarrEpisode:
         ):
             raise ValueError("Robot eef_pose disagrees with eef_pos/eef_quat")
         base_t_gripper = self.robot_base_t_gripper(sample_index)
-        return {
+        result = {
             "sample_index": int(sample_index),
             "source_row": row,
             "joint_positions_rad": values["joint_positions"].tolist(),
@@ -427,6 +633,9 @@ class GelloZarrEpisode:
                 "point_base = base_T_gripper @ point_gripper"
             ),
         }
+        if self.root.get("robot/timestamps") is not None:
+            result["packet_timing"] = self.robot_packet_timing(sample_index)
+        return result
 
     def camera_timestamps(
         self, camera: str, sample_index: int

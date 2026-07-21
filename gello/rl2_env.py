@@ -26,12 +26,44 @@ class RobotEnv:
         camera_dict: Optional[Dict[str, CameraDriver]] = None,
         save_depth_obs=False,
         tactile_reader: Optional[Any] = None,
+        robot_state_sampler: Optional[Any] = None,
+        robot_alignment_camera: Optional[str] = None,
+        robot_alignment_max_bracket_interval_ns: int = 75_000_000,
+        robot_alignment_wait_timeout_s: float = 0.5,
     ) -> None:
         self._robot = robot
         self._rate = Rate(control_rate_hz)
         self._camera_dict = {} if camera_dict is None else camera_dict
         self._save_depth_obs = save_depth_obs
         self._tactile_reader = tactile_reader
+        self._robot_state_sampler = robot_state_sampler
+        self._robot_alignment_camera = robot_alignment_camera
+        self._robot_alignment_max_bracket_interval_ns = int(
+            robot_alignment_max_bracket_interval_ns
+        )
+        self._robot_alignment_wait_timeout_s = float(
+            robot_alignment_wait_timeout_s
+        )
+        if self._robot_alignment_max_bracket_interval_ns <= 0:
+            raise ValueError(
+                "robot_alignment_max_bracket_interval_ns must be positive"
+            )
+        if self._robot_alignment_wait_timeout_s < 0.0:
+            raise ValueError(
+                "robot_alignment_wait_timeout_s must be non-negative"
+            )
+        if (
+            self._robot_alignment_camera is not None
+            and self._robot_state_sampler is None
+        ):
+            raise ValueError(
+                "robot_alignment_camera requires robot_state_sampler"
+            )
+        if self._robot_alignment_camera not in (None, "wrist"):
+            raise ValueError(
+                "Only the wrist camera can produce the stored left-IR robot "
+                "alignment"
+            )
 
     def robot(self) -> Robot:
         """Get the robot object.
@@ -119,11 +151,35 @@ class RobotEnv:
         if self._tactile_reader is not None:
             observations["tactile"] = self._tactile_reader.read()
 
-        robot_read_start_wall_time_ns = time.time_ns()
-        robot_read_start_monotonic_time_ns = time.monotonic_ns()
-        robot_obs = self._robot.get_observations()
-        robot_read_end_wall_time_ns = time.time_ns()
-        robot_read_end_monotonic_time_ns = time.monotonic_ns()
+        if self._robot_state_sampler is None:
+            robot_read_start_wall_time_ns = time.time_ns()
+            robot_read_start_monotonic_time_ns = time.monotonic_ns()
+            robot_obs = self._robot.get_observations()
+            robot_read_end_wall_time_ns = time.time_ns()
+            robot_read_end_monotonic_time_ns = time.monotonic_ns()
+        else:
+            timed_robot_state = self._robot_state_sampler.latest()
+            robot_obs = timed_robot_state.observation
+            observations["robot_state_timing"] = {
+                "packet_wall_time_ns": int(timed_robot_state.wall_time_ns),
+                "packet_monotonic_time_ns": int(
+                    timed_robot_state.monotonic_time_ns
+                ),
+                "robot_frame": int(timed_robot_state.robot_frame),
+                "device_time_s": float(timed_robot_state.device_time_s),
+            }
+            robot_read_start_wall_time_ns = int(
+                timed_robot_state.read_start_wall_time_ns
+            )
+            robot_read_start_monotonic_time_ns = int(
+                timed_robot_state.read_start_monotonic_time_ns
+            )
+            robot_read_end_wall_time_ns = int(
+                timed_robot_state.read_end_wall_time_ns
+            )
+            robot_read_end_monotonic_time_ns = int(
+                timed_robot_state.read_end_monotonic_time_ns
+            )
         assert "joint_positions" in robot_obs
         # assert "joint_velocities" in robot_obs
         # assert "ee_pos_quat" in robot_obs
@@ -144,6 +200,36 @@ class RobotEnv:
         observations["gripper_position"] = np.array(
             robot_obs["gripper_position"], copy=True
         )
+
+        if self._robot_alignment_camera is not None:
+            camera_name = self._robot_alignment_camera
+            timestamp_key = f"{camera_name}_infrared_left_timestamp_ms"
+            domain_key = f"{camera_name}_infrared_left_timestamp_domain"
+            if timestamp_key not in observations or domain_key not in observations:
+                raise RuntimeError(
+                    f"Camera {camera_name!r} does not provide left-IR timing"
+                )
+            timestamp_domain = str(observations[domain_key])
+            if timestamp_domain != "timestamp_domain.global_time":
+                raise RuntimeError(
+                    "Timestamp-aligned robot poses require RealSense global "
+                    f"time; {camera_name} left IR uses {timestamp_domain!r}"
+                )
+            timestamp_ms = float(observations[timestamp_key])
+            if not np.isfinite(timestamp_ms) or timestamp_ms <= 0.0:
+                raise RuntimeError(
+                    f"Camera {camera_name!r} left-IR timestamp is invalid: "
+                    f"{timestamp_ms}"
+                )
+            target_wall_time_ns = int(round(timestamp_ms * 1_000_000.0))
+            alignment = self._robot_state_sampler.interpolate_pose(
+                target_wall_time_ns,
+                max_bracket_interval_ns=(
+                    self._robot_alignment_max_bracket_interval_ns
+                ),
+                wait_timeout_s=self._robot_alignment_wait_timeout_s,
+            )
+            observations["wrist_left_ir_robot_alignment"] = alignment
 
         observations["observation_timing"] = {
             "observation_start_wall_time_ns": observation_start_wall_time_ns,
@@ -184,8 +270,105 @@ class RobotEnv:
             return {}
         return self._tactile_reader.metadata
 
+    def wait_until_ready(self, timeout_seconds: float = 5.0) -> None:
+        """Wait until every asynchronous producer has a usable first sample."""
+
+        timeout_seconds = float(timeout_seconds)
+        if not np.isfinite(timeout_seconds) or timeout_seconds <= 0.0:
+            raise ValueError("timeout_seconds must be finite and positive")
+        deadline = time.monotonic() + timeout_seconds
+        for name, camera in self._camera_dict.items():
+            wait = getattr(camera, "wait_for_first_frame", None)
+            if not callable(wait):
+                continue
+            remaining = deadline - time.monotonic()
+            if remaining <= 0.0:
+                raise TimeoutError(
+                    f"Timed out waiting for asynchronous camera {name!r}"
+                )
+            try:
+                ready = wait(remaining)
+                if ready is False:
+                    raise TimeoutError(
+                        f"Timed out waiting for asynchronous camera {name!r}"
+                    )
+            except Exception as exc:
+                raise RuntimeError(
+                    f"Asynchronous camera {name!r} did not become ready"
+                ) from exc
+        if self._robot_state_sampler is not None:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0.0:
+                raise TimeoutError(
+                    "Timed out waiting for asynchronous robot state"
+                )
+            self._robot_state_sampler.wait_until_ready(
+                remaining, min_samples=2
+            )
+
+    def wait_for_camera_frames_after_wall_time(
+        self, wall_time_ns: int, timeout_seconds: float = 5.0
+    ) -> None:
+        """Wait for post-boundary RealSense exposures without device I/O here."""
+
+        wall_time_ns = int(wall_time_ns)
+        timeout_seconds = float(timeout_seconds)
+        if wall_time_ns <= 0:
+            raise ValueError("wall_time_ns must be positive")
+        if not np.isfinite(timeout_seconds) or timeout_seconds <= 0.0:
+            raise ValueError("timeout_seconds must be finite and positive")
+        target_timestamp_ms = wall_time_ns / 1_000_000.0
+        deadline = time.monotonic() + timeout_seconds
+        for name, camera in self._camera_dict.items():
+            if camera.type != "RealSense":
+                continue
+            wait = getattr(camera, "wait_for_fresh_frame", None)
+            generation = getattr(camera, "generation", None)
+            if not callable(wait) or generation is None:
+                raise RuntimeError(
+                    f"Camera {name!r} is not an asynchronous camera"
+                )
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0.0:
+                    raise TimeoutError(
+                        f"Timed out waiting for a post-boundary {name!r} frame"
+                    )
+                if not wait(remaining):
+                    raise TimeoutError(
+                        f"Timed out waiting for a fresh {name!r} frame"
+                    )
+                data = camera.read()
+                domain = str(
+                    data.get("infrared_left_timestamp_domain", "")
+                )
+                timestamp_ms = float(
+                    data.get("infrared_left_timestamp_ms", float("nan"))
+                )
+                if domain != "timestamp_domain.global_time":
+                    raise RuntimeError(
+                        f"Camera {name!r} left IR does not use global time"
+                    )
+                if np.isfinite(timestamp_ms) and (
+                    timestamp_ms >= target_timestamp_ms
+                ):
+                    break
+                generation = int(camera.generation)
+                remaining = deadline - time.monotonic()
+                if remaining <= 0.0 or not wait(
+                    remaining, after_generation=generation
+                ):
+                    raise TimeoutError(
+                        f"Timed out waiting for a post-boundary {name!r} frame"
+                    )
+
     def close(self):
         errors = []
+        if self._robot_state_sampler is not None:
+            try:
+                self._robot_state_sampler.close()
+            except BaseException as exc:
+                errors.append(exc)
         for camera in self._camera_dict.values():
             try:
                 camera.close()

@@ -1250,8 +1250,8 @@ def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description=(
             "Run FoundationStereo on an exported GELLO frame bundle and "
-            "write RGB-painted point clouds in the Franka base frame. A "
-            "dual bundle runs agentview and wrist, then merges both clouds."
+            "write an RGB-painted agentview point cloud in the Franka base "
+            "frame. Wrist inference and fusion are currently disabled."
         )
     )
     parser.add_argument(
@@ -1299,15 +1299,16 @@ def main(argv: Sequence[str] | None = None) -> None:
     try:
         frame_dir = Path(args.frame_dir).expanduser()
         if (frame_dir / "bundle_metadata.json").is_file():
-            prepared_runs, base_t_gripper, manifest = prepare_dual_runs(
+            prepared_runs, _base_t_gripper, _manifest = prepare_dual_runs(
                 frame_dir,
                 args.calibrations_dir,
                 args.output_dir,
             )
-            run_dual_foundation_stereo(
-                prepared_runs,
-                base_t_gripper,
-                manifest,
+            agentview_run = next(
+                run for run in prepared_runs if run.camera_name == "agentview"
+            )
+            run_foundation_stereo(
+                agentview_run,
                 z_far_m=args.z_far,
                 visualize=args.visualize,
                 dry_run=args.dry_run,

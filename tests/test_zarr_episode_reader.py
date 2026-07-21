@@ -93,6 +93,7 @@ class ZarrEpisodeReaderTest(unittest.TestCase):
         self,
         directory: Path,
         camera_names: tuple[str, ...] = ("agentview",),
+        stored_wrist_alignment: bool = False,
     ) -> Path:
         collector = ZarrDataCollector(
             str(directory),
@@ -100,8 +101,13 @@ class ZarrEpisodeReaderTest(unittest.TestCase):
             flush_freq=1,
             jpeg_quality=100,
         )
+        env_args = {"task": "reader-test"}
+        if stored_wrist_alignment:
+            env_args["env_kwargs"] = {
+                "acquisition_mode": "async_timestamped_snapshots"
+            }
         collector.start_episode(
-            {"task": "reader-test"},
+            env_args,
             camera_calibrations={
                 camera: self._camera_calibration(camera)
                 for camera in camera_names
@@ -197,6 +203,35 @@ class ZarrEpisodeReaderTest(unittest.TestCase):
                         ),
                     }
                 )
+            if stored_wrist_alignment:
+                wrist_ir_target_ns = (
+                    wall_base + 10_000_000 + 2_500_000 + 200_000
+                )
+                aligned_transform = np.eye(4, dtype=np.float64)
+                aligned_transform[:3, 3] = [
+                    1.0 + sample_index,
+                    2.0,
+                    3.0,
+                ]
+                observation["wrist_left_ir_robot_alignment"] = {
+                    "base_T_gripper": aligned_transform,
+                    "target_wall_time_ns": wrist_ir_target_ns,
+                    "source_before_wall_time_ns": wrist_ir_target_ns - 2_000_000,
+                    "source_after_wall_time_ns": wrist_ir_target_ns + 3_000_000,
+                    "bracket_interval_ns": 5_000_000,
+                    "interpolation_fraction": 0.4,
+                    "source_before_frame": 10 + 2 * sample_index,
+                    "source_after_frame": 11 + 2 * sample_index,
+                    "source_before_device_time_s": 20.0 + sample_index,
+                    "source_after_device_time_s": 20.005 + sample_index,
+                    "method": "linear_translation_quaternion_slerp",
+                }
+                observation["robot_state_timing"] = {
+                    "packet_wall_time_ns": wall_base + 25_000_000,
+                    "packet_monotonic_time_ns": monotonic_base + 25_000_000,
+                    "robot_frame": 100 + sample_index,
+                    "device_time_s": 40.0 + 0.01 * sample_index,
+                }
             collector.collect(
                 {
                     "obs": observation,
@@ -212,6 +247,13 @@ class ZarrEpisodeReaderTest(unittest.TestCase):
 
     def _create_dual_episode(self, directory: Path) -> Path:
         return self._create_episode(directory, ("agentview", "wrist"))
+
+    def _create_async_dual_episode(self, directory: Path) -> Path:
+        return self._create_episode(
+            directory,
+            ("agentview", "wrist"),
+            stored_wrist_alignment=True,
+        )
 
     def test_reads_new_schema_and_exports_psi_style_bundle(self):
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -552,6 +594,108 @@ class ZarrEpisodeReaderTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "too wide"):
                 episode.robot_base_t_gripper_at_wall_time(
                     155_000_000, max_bracket_interval_ns=49_000_000
+                )
+
+    def test_reads_stored_wrist_alignment_by_sample_index(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            episode_path = self._create_async_dual_episode(Path(temp_dir))
+            episode = GelloZarrEpisode(episode_path)
+
+            transform, alignment = episode.wrist_left_ir_robot_alignment(0)
+            expected = np.eye(4)
+            expected[:3, 3] = [1.0, 2.0, 3.0]
+            np.testing.assert_allclose(transform, expected)
+            self.assertEqual(alignment["sample_index"], 0)
+            self.assertEqual(alignment["source_row"], 0)
+            self.assertEqual(alignment["target_wall_time_ns"], 112_700_000)
+            self.assertEqual(alignment["source_before_frame"], 10)
+            self.assertEqual(alignment["source_after_frame"], 11)
+            self.assertAlmostEqual(
+                alignment["source_before_device_time_s"], 20.0
+            )
+            self.assertEqual(
+                alignment["method"],
+                "linear_translation_quaternion_slerp",
+            )
+            packet_timing = episode.robot_packet_timing(1)
+            self.assertEqual(packet_timing["robot_frame"], 101)
+            self.assertAlmostEqual(packet_timing["device_time_s"], 40.01)
+            self.assertEqual(
+                packet_timing["host_time_mapping"],
+                "device_time_sliding_min_with_receipt_fallback",
+            )
+            self.assertTrue(packet_timing["host_time_is_proxy"])
+            self.assertEqual(
+                episode.robot_state(1)["packet_timing"]["robot_frame"],
+                101,
+            )
+
+            root = zarr.open_group(str(episode_path), mode="r+")
+            root["robot/wrist_left_ir_alignment/sample_index"][:] = (
+                np.asarray([41, 73], dtype=np.uint64)
+            )
+            del root
+            remapped = GelloZarrEpisode(episode_path)
+            remapped_transform, remapped_alignment = (
+                remapped.wrist_left_ir_robot_alignment(73)
+            )
+            self.assertEqual(remapped_alignment["source_row"], 1)
+            np.testing.assert_allclose(
+                remapped_transform[:3, 3], [2.0, 2.0, 3.0]
+            )
+            with self.assertRaisesRegex(KeyError, "for sample 1"):
+                remapped.wrist_left_ir_robot_alignment(1)
+
+    def test_dual_export_prefers_stored_wrist_alignment(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            episode_path = self._create_async_dual_episode(Path(temp_dir))
+            output = Path(temp_dir) / "async_export"
+
+            # Sample zero cannot be aligned from the legacy transition-rate
+            # trajectory, but its acquisition-time alignment is complete.
+            export_dual_stereo_bundle(episode_path, 0, output)
+            expected = np.eye(4)
+            expected[:3, 3] = [1.0, 2.0, 3.0]
+            np.testing.assert_allclose(
+                np.loadtxt(
+                    output / "T_base_from_gripper_at_wrist_left_ir.txt"
+                ),
+                expected,
+            )
+            metadata = json.loads(
+                (output / "bundle_metadata.json").read_text()
+            )
+            self.assertEqual(
+                metadata["wrist_pose_alignment"]["storage"],
+                "robot/wrist_left_ir_alignment",
+            )
+            self.assertEqual(
+                metadata["timing"]["synchronization"],
+                "independent asynchronous acquisition; latest cached sensor "
+                "samples per recorder row; wrist robot pose aligned to the "
+                "wrist left-IR timestamp; not hardware synchronized",
+            )
+            self.assertEqual(
+                metadata["timing"]["acquisition_mode"],
+                "async_timestamped_snapshots",
+            )
+
+    def test_dual_export_rejects_stored_alignment_target_mismatch(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root_path = Path(temp_dir)
+            episode_path = self._create_async_dual_episode(root_path)
+            root = zarr.open_group(str(episode_path), mode="r+")
+            targets = root[
+                "robot/wrist_left_ir_alignment/target_wall_time_ns"
+            ]
+            targets[1] = int(targets[1]) + 1
+            del root
+
+            with self.assertRaisesRegex(ValueError, "Stored wrist.*targets"):
+                export_dual_stereo_bundle(
+                    episode_path,
+                    1,
+                    root_path / "mismatched_alignment",
                 )
 
     def test_dual_export_rejects_unsafe_timing_and_existing_output(self):

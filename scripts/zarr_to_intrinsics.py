@@ -107,7 +107,11 @@ def _write_prefixed_camera_bundle(
     return files
 
 
-def _timing_metadata(camera_data: dict, time_record: dict) -> dict:
+def _timing_metadata(
+    camera_data: dict,
+    time_record: dict,
+    acquisition_mode: str | None = None,
+) -> dict:
     agentview = camera_data["agentview"]["timestamps"]
     wrist = camera_data["wrist"]["timestamps"]
     agent_domains = agentview["timestamp_domains"]
@@ -156,11 +160,20 @@ def _timing_metadata(camera_data: dict, time_record: dict) -> dict:
         else:
             camera_rgb_minus_ir_ms[camera_name] = None
     robot_read_start = int(time_record["robot_read_start_monotonic_time_ns"])
-    return {
-        "synchronization": (
+    if acquisition_mode == "async_timestamped_snapshots":
+        synchronization = (
+            "independent asynchronous acquisition; latest cached sensor "
+            "samples per recorder row; wrist robot pose aligned to the wrist "
+            "left-IR timestamp; not hardware synchronized"
+        )
+    else:
+        synchronization = (
             "same recorder observation; sequential acquisition; "
             "not hardware synchronized"
-        ),
+        )
+    return {
+        "synchronization": synchronization,
+        "acquisition_mode": acquisition_mode or "legacy_sequential",
         "wrist_minus_agentview_rgb_timestamp_ms": rgb_timestamp_skew_ms,
         "rgb_timestamp_domains_match": rgb_domains_match,
         "rgb_timestamps_comparable": rgb_timestamps_comparable,
@@ -189,6 +202,7 @@ def _timing_metadata(camera_data: dict, time_record: dict) -> dict:
 
 def _wrist_exposure_robot_pose(
     episode: GelloZarrEpisode,
+    sample_index: int,
     wrist_timestamps: dict,
 ) -> tuple[np.ndarray, dict]:
     """Resolve the Franka pose at the wrist left-IR exposure time."""
@@ -206,19 +220,36 @@ def _wrist_exposure_robot_pose(
             f"{domain!r}"
         )
     target_wall_time_ns = int(round(timestamp_ms * 1_000_000.0))
-    transform, alignment = episode.robot_base_t_gripper_at_wall_time(
-        target_wall_time_ns
-    )
+    if episode.root.get("robot/wrist_left_ir_alignment") is not None:
+        transform, alignment = episode.wrist_left_ir_robot_alignment(
+            sample_index
+        )
+        stored_target_ns = int(alignment["target_wall_time_ns"])
+        if stored_target_ns != target_wall_time_ns:
+            raise ValueError(
+                "Stored wrist robot-pose alignment targets "
+                f"{stored_target_ns} ns, but sample {sample_index} wrist "
+                f"infrared-left exposure is {target_wall_time_ns} ns"
+            )
+        robot_pose_time_note = (
+            "source wall times are host clock proxies paired with the "
+            "recorded Franka packet frame and device time"
+        )
+    else:
+        transform, alignment = episode.robot_base_t_gripper_at_wall_time(
+            target_wall_time_ns
+        )
+        robot_pose_time_note = (
+            "robot_read_start_wall_time_ns is a host access-time proxy; "
+            "the Franka state packet itself has no recorded timestamp"
+        )
     alignment.update(
         {
             "target_camera": "wrist",
             "target_stream": "infrared_left",
             "target_timestamp_ms": timestamp_ms,
             "target_timestamp_domain": domain,
-            "robot_pose_time_note": (
-                "robot_read_start_wall_time_ns is a host access-time proxy; "
-                "the Franka state packet itself has no recorded timestamp"
-            ),
+            "robot_pose_time_note": robot_pose_time_note,
         }
     )
     return transform, alignment
@@ -290,6 +321,7 @@ def export_dual_stereo_bundle(
     time_record = episode.time_record(frame)
     wrist_base_t_gripper, wrist_pose_alignment = _wrist_exposure_robot_pose(
         episode,
+        frame,
         camera_data["wrist"]["timestamps"],
     )
     final_output = output_dir or episode.path.parent / (
@@ -375,7 +407,11 @@ def export_dual_stereo_bundle(
             "point_base = base_T_gripper @ point_gripper"
         ),
         "timing": {
-            **_timing_metadata(camera_data, time_record),
+            **_timing_metadata(
+                camera_data,
+                time_record,
+                episode.root.attrs.get("acquisition_mode"),
+            ),
             "recorder": time_record,
         },
     }

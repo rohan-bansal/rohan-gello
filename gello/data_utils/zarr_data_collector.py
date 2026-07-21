@@ -77,6 +77,26 @@ class ZarrDataCollector:
         "robot_read_end_wall_time_ns",
         "robot_read_end_monotonic_time_ns",
     )
+    ROBOT_PACKET_TIMING_FIELDS = (
+        ("packet_wall_time_ns", np.int64),
+        ("packet_monotonic_time_ns", np.int64),
+        ("robot_frame", np.uint64),
+        ("device_time_s", np.float64),
+    )
+    WRIST_LEFT_IR_ALIGNMENT_FIELDS = (
+        "base_T_gripper",
+        "target_wall_time_ns",
+        "source_before_wall_time_ns",
+        "source_after_wall_time_ns",
+        "bracket_interval_ns",
+        "interpolation_fraction",
+        "source_before_frame",
+        "source_after_frame",
+        "source_before_device_time_s",
+        "source_after_device_time_s",
+        "method",
+    )
+    ASYNC_ACQUISITION_MODE = "async_timestamped_snapshots"
 
     def __init__(
         self,
@@ -117,6 +137,7 @@ class ZarrDataCollector:
         self._transition_count = 0
         self._expected_tactile_sensor_ids = ()
         self._camera_timestamp_domains: Dict[tuple[str, str], str] = {}
+        self._acquisition_mode: Optional[str] = None
         self._closed = False
 
     @property
@@ -188,6 +209,15 @@ class ZarrDataCollector:
         )
         self._episode_start_wall_time_ns = time.time_ns()
         self._episode_start_monotonic_time_ns = time.monotonic_ns()
+        env_kwargs = env_args.get("env_kwargs", {})
+        acquisition_mode = (
+            env_kwargs.get("acquisition_mode")
+            if isinstance(env_kwargs, dict)
+            else None
+        )
+        self._acquisition_mode = (
+            str(acquisition_mode) if acquisition_mode is not None else None
+        )
         self._root.attrs.update(
             {
                 "format": self.FORMAT_NAME,
@@ -207,6 +237,8 @@ class ZarrDataCollector:
                 ],
             }
         )
+        if self._acquisition_mode is not None:
+            self._root.attrs["acquisition_mode"] = self._acquisition_mode
         self._arrays = {}
         self._buffer = []
         self._transition_count = 0
@@ -232,6 +264,24 @@ class ZarrDataCollector:
             raise RuntimeError("start_episode() must be called before collect()")
         self._raise_writer_error()
         observation = data["obs"]
+        if (
+            self._acquisition_mode == self.ASYNC_ACQUISITION_MODE
+            and not isinstance(
+                observation.get("wrist_left_ir_robot_alignment"), dict
+            )
+        ):
+            raise ValueError(
+                "Async timestamped acquisition requires "
+                "wrist_left_ir_robot_alignment for every observation"
+            )
+        if (
+            self._acquisition_mode == self.ASYNC_ACQUISITION_MODE
+            and not isinstance(observation.get("robot_state_timing"), dict)
+        ):
+            raise ValueError(
+                "Async timestamped acquisition requires robot_state_timing "
+                "for every observation"
+            )
         timing = observation.get("observation_timing")
         if not isinstance(timing, dict):
             raise ValueError("Observation is missing observation_timing")
@@ -349,6 +399,7 @@ class ZarrDataCollector:
         self._final_path = None
         self._expected_tactile_sensor_ids = ()
         self._camera_timestamp_domains = {}
+        self._acquisition_mode = None
 
     def close(self) -> None:
         if self._closed:
@@ -574,9 +625,22 @@ class ZarrDataCollector:
             np.asarray([sample["control_enabled"] for sample in batch]),
             dtype=np.bool_,
         )
+        self._require_group("control").attrs.update(
+            {
+                "action_absolute_encoding": (
+                    "xyz_m_rotvec_rad_logical_gripper"
+                ),
+                "action_absolute_replayable": True,
+                "action_delta_replayable": False,
+                "transition_pairing": "pre_action_observation_then_action",
+                "control_enabled_meaning": "quest_pose_clutch_engaged",
+            }
+        )
 
         observations = [sample["obs"] for sample in batch]
         self._write_robot_observations(observations)
+        self._write_robot_packet_timings(observations, sample_indices)
+        self._write_wrist_left_ir_alignments(observations, sample_indices)
         for camera_name in self.camera_names:
             self._write_camera_batch(camera_name, observations, sample_indices)
         self._write_tactile_batch(observations, sample_indices)
@@ -599,6 +663,261 @@ class ZarrDataCollector:
             if stacked.dtype.kind == "f":
                 stacked = stacked.astype(np.float64, copy=False)
             self._append_array(f"robot/state/{key}", stacked)
+
+    def _write_robot_packet_timings(
+        self,
+        observations: list[Dict[str, Any]],
+        sample_indices: np.ndarray,
+    ) -> None:
+        present = [
+            isinstance(obs.get("robot_state_timing"), dict)
+            for obs in observations
+        ]
+        if not any(present):
+            return
+        if not all(present):
+            raise ValueError("robot_state_timing is missing from part of a batch")
+        timings = [obs["robot_state_timing"] for obs in observations]
+        required = {name for name, _ in self.ROBOT_PACKET_TIMING_FIELDS}
+        for timing in timings:
+            missing = required - set(timing)
+            if missing:
+                raise ValueError(
+                    "Robot packet timing is incomplete; missing: "
+                    + ", ".join(sorted(missing))
+                )
+
+        prefix = "robot/timestamps"
+        self._append_array(f"{prefix}/sample_index", sample_indices)
+        for field, dtype in self.ROBOT_PACKET_TIMING_FIELDS:
+            raw_values = [timing[field] for timing in timings]
+            if field == "robot_frame":
+                try:
+                    integer_values = [int(value) for value in raw_values]
+                except (TypeError, ValueError, OverflowError) as exc:
+                    raise ValueError(
+                        "Robot robot_frame values must be non-negative integers"
+                    ) from exc
+                if any(
+                    frame < 0 or frame != value
+                    for frame, value in zip(integer_values, raw_values)
+                ):
+                    raise ValueError(
+                        "Robot robot_frame values must be non-negative integers"
+                    )
+                raw_values = integer_values
+            values = np.asarray(raw_values, dtype=dtype)
+            if field in ("packet_wall_time_ns", "packet_monotonic_time_ns"):
+                if np.any(values <= 0):
+                    raise ValueError(f"Robot {field} values must be positive")
+            elif field == "device_time_s" and (
+                not np.all(np.isfinite(values)) or np.any(values < 0.0)
+            ):
+                raise ValueError(
+                    "Robot packet device_time_s values must be finite and "
+                    "non-negative"
+                )
+            self._append_array(f"{prefix}/{field}", values, dtype=dtype)
+        group = self._require_group(prefix)
+        group.attrs.update(
+            {
+                "packet_source": "FrankaRobotStateMessage",
+                "device_clock": "libfranka_duration",
+                "host_time_mapping": (
+                    "device_time_sliding_min_with_receipt_fallback"
+                ),
+                "host_time_is_proxy": True,
+            }
+        )
+
+    def _write_wrist_left_ir_alignments(
+        self,
+        observations: list[Dict[str, Any]],
+        sample_indices: np.ndarray,
+    ) -> None:
+        present = [
+            isinstance(obs.get("wrist_left_ir_robot_alignment"), dict)
+            for obs in observations
+        ]
+        if not any(present):
+            return
+
+        selected_indices = np.flatnonzero(present)
+        alignments = [
+            observations[int(index)]["wrist_left_ir_robot_alignment"]
+            for index in selected_indices
+        ]
+        for alignment in alignments:
+            missing = set(self.WRIST_LEFT_IR_ALIGNMENT_FIELDS) - set(alignment)
+            if missing:
+                raise ValueError(
+                    "Wrist left-IR robot alignment is incomplete; missing: "
+                    + ", ".join(sorted(missing))
+                )
+
+        transforms = np.stack(
+            [
+                np.asarray(alignment["base_T_gripper"], dtype=np.float64)
+                for alignment in alignments
+            ]
+        )
+        if transforms.shape[1:] != (4, 4) or not np.all(
+            np.isfinite(transforms)
+        ):
+            raise ValueError(
+                "Wrist left-IR base_T_gripper must contain finite 4x4 matrices"
+            )
+        if not np.allclose(
+            transforms[:, 3, :],
+            np.asarray([0.0, 0.0, 0.0, 1.0]),
+            rtol=0.0,
+            atol=1e-8,
+        ):
+            raise ValueError(
+                "Wrist left-IR base_T_gripper has an invalid homogeneous row"
+            )
+
+        target_times = np.asarray(
+            [alignment["target_wall_time_ns"] for alignment in alignments],
+            dtype=np.int64,
+        )
+        before_times = np.asarray(
+            [
+                alignment["source_before_wall_time_ns"]
+                for alignment in alignments
+            ],
+            dtype=np.int64,
+        )
+        after_times = np.asarray(
+            [
+                alignment["source_after_wall_time_ns"]
+                for alignment in alignments
+            ],
+            dtype=np.int64,
+        )
+        intervals = np.asarray(
+            [alignment["bracket_interval_ns"] for alignment in alignments],
+            dtype=np.int64,
+        )
+        fractions = np.asarray(
+            [alignment["interpolation_fraction"] for alignment in alignments],
+            dtype=np.float64,
+        )
+        before_device_times = np.asarray(
+            [
+                alignment["source_before_device_time_s"]
+                for alignment in alignments
+            ],
+            dtype=np.float64,
+        )
+        after_device_times = np.asarray(
+            [
+                alignment["source_after_device_time_s"]
+                for alignment in alignments
+            ],
+            dtype=np.float64,
+        )
+        if np.any(target_times <= 0):
+            raise ValueError("Wrist left-IR target wall times must be positive")
+        if np.any(before_times > target_times) or np.any(
+            target_times > after_times
+        ):
+            raise ValueError(
+                "Wrist left-IR target time must lie inside its robot bracket"
+            )
+        if np.any(intervals < 0) or np.any(
+            intervals != after_times - before_times
+        ):
+            raise ValueError(
+                "Wrist left-IR bracket_interval_ns disagrees with source times"
+            )
+        if not np.all(np.isfinite(fractions)) or np.any(
+            fractions < 0.0
+        ) or np.any(fractions > 1.0):
+            raise ValueError(
+                "Wrist left-IR interpolation fractions must be finite in [0, 1]"
+            )
+        if not np.all(np.isfinite(before_device_times)) or not np.all(
+            np.isfinite(after_device_times)
+        ):
+            raise ValueError("Wrist left-IR device times must be finite")
+        if np.any(after_device_times < before_device_times):
+            raise ValueError(
+                "Wrist left-IR source device times must be nondecreasing"
+            )
+
+        prefix = "robot/wrist_left_ir_alignment"
+        self._append_array(
+            f"{prefix}/sample_index", sample_indices[selected_indices]
+        )
+        self._append_array(f"{prefix}/base_T_gripper", transforms)
+        for name, values in (
+            ("target_wall_time_ns", target_times),
+            ("source_before_wall_time_ns", before_times),
+            ("source_after_wall_time_ns", after_times),
+            ("bracket_interval_ns", intervals),
+            ("interpolation_fraction", fractions),
+            (
+                "source_before_frame",
+                np.asarray(
+                    [
+                        alignment["source_before_frame"]
+                        for alignment in alignments
+                    ],
+                    dtype=np.int64,
+                ),
+            ),
+            (
+                "source_after_frame",
+                np.asarray(
+                    [alignment["source_after_frame"] for alignment in alignments],
+                    dtype=np.int64,
+                ),
+            ),
+            ("source_before_device_time_s", before_device_times),
+            ("source_after_device_time_s", after_device_times),
+        ):
+            self._append_array(f"{prefix}/{name}", values)
+        self._append_string_array(
+            f"{prefix}/method",
+            [str(alignment["method"]) for alignment in alignments],
+        )
+
+        group = self._require_group(prefix)
+        group.attrs.update(
+            {
+                "target_camera": "wrist",
+                "target_stream": "infrared_left",
+                "timestamp_domain": "timestamp_domain.global_time",
+                "host_time_proxy": True,
+                "matrix_layout": "row_major",
+                "transform_equation": (
+                    "point_base = base_T_gripper @ point_gripper"
+                ),
+            }
+        )
+
+    def _append_string_array(
+        self,
+        path: str,
+        values: Iterable[str],
+        chunk_rows: int = 1024,
+    ) -> None:
+        strings = np.asarray(list(values), dtype=str)
+        if path not in self._arrays:
+            parent_path, name = path.rsplit("/", 1)
+            group = self._require_group(parent_path)
+            self._arrays[path] = group.create_array(
+                name,
+                shape=(0,),
+                chunks=(max(1, int(chunk_rows)),),
+                dtype="str",
+                compressors=[self._compressor],
+            )
+        array = self._arrays[path]
+        old_size = array.shape[0]
+        array.resize((old_size + strings.shape[0],))
+        array[old_size:] = strings
 
     def _write_camera_batch(
         self,
@@ -768,6 +1087,16 @@ class ZarrDataCollector:
         required_paths.extend(
             f"robot/state/{key}" for key in self.REQUIRED_ROBOT_STATE_KEYS
         )
+        if self._acquisition_mode == self.ASYNC_ACQUISITION_MODE:
+            required_paths.extend(
+                f"robot/timestamps/{field}"
+                for field in ("sample_index",)
+                + tuple(name for name, _ in self.ROBOT_PACKET_TIMING_FIELDS)
+            )
+            required_paths.extend(
+                f"robot/wrist_left_ir_alignment/{field}"
+                for field in ("sample_index",) + self.WRIST_LEFT_IR_ALIGNMENT_FIELDS
+            )
         for camera_name in self.camera_names:
             required_paths.append(f"cameras/{camera_name}/sample_index")
             required_paths.extend(

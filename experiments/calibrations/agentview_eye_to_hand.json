@@ -2,8 +2,8 @@
     "schema_version": 1,
     "calibration_type": "eye_to_hand_fixed_camera",
     "method": "DANIILIDIS",
-    "input_pose_count": 50,
-    "pose_count": 50,
+    "input_pose_count": 59,
+    "pose_count": 59,
     "pose_names": [
         "pose_00",
         "pose_01",
@@ -54,27 +54,36 @@
         "pose_46",
         "pose_47",
         "pose_48",
-        "pose_49"
+        "pose_49",
+        "pose_50",
+        "pose_51",
+        "pose_52",
+        "pose_53",
+        "pose_54",
+        "pose_55",
+        "pose_56",
+        "pose_57",
+        "pose_58"
     ],
     "excluded_near_duplicate_pose_names": [],
     "base_T_camera": [
         [
-            -0.9991206066325959,
-            0.03733899910553042,
-            0.019073870816167293,
-            0.6108893371394127
+            -0.9974476848529943,
+            0.02688187692959229,
+            0.06614741623181294,
+            0.6023080979799944
         ],
         [
-            0.014829239942772554,
-            0.7401960726558844,
-            -0.6722275415865706,
-            0.817385280776591
+            -0.021739994134874034,
+            0.7680931654560728,
+            -0.6399689538053279,
+            0.8083462009026128
         ],
         [
-            -0.039218707842486586,
-            -0.6713535381381424,
-            -0.7400988581159712,
-            0.7518830640772534
+            -0.06801094497518836,
+            -0.6397735957918336,
+            -0.7655483377887838,
+            0.8192957261774473
         ],
         [
             0.0,
@@ -85,22 +94,22 @@
     ],
     "camera_T_base": [
         [
-            -0.9991206066325959,
-            0.014829239942772554,
-            -0.039218707842486586,
-            0.6277188048755473
+            -0.9974476848529943,
+            -0.021739994134874034,
+            -0.06801094497518836,
+            0.6740653361163877
         ],
         [
-            0.03733899910553042,
-            0.7401960726558844,
-            -0.6713535381381424,
-            -0.12305601575617497
+            0.02688187692959229,
+            0.7680931654560728,
+            -0.6397735957918336,
+            -0.11291259164584644
         ],
         [
-            0.019073870816167293,
-            -0.6722275415865706,
-            -0.7400988581159712,
-            1.0942846706862381
+            0.06614741623181294,
+            -0.6399689538053279,
+            -0.7655483377887838,
+            1.1046858293798816
         ],
         [
             0.0,
@@ -110,29 +119,29 @@
         ]
     ],
     "base_T_camera_quaternion_xyzw": [
-        0.013983730077226995,
-        0.9326595758105487,
-        -0.36014777378901713,
-        0.015625363254323902
+        0.0013681629761242568,
+        0.9395596293075085,
+        -0.34051658608948027,
+        0.035697138590842066
     ],
     "estimated_gripper_T_board": [
         [
-            -0.044673067130819,
-            0.022717559609358992,
-            0.9987433251634381,
-            -0.02997567535841789
+            -0.04072858626125017,
+            0.008607631827674813,
+            0.9991331697704164,
+            -0.03973642132152101
         ],
         [
-            -0.030794217346994168,
-            -0.9992976411468607,
-            0.02135276507402188,
-            0.07828569142313734
+            -0.01300350533064796,
+            -0.9998827718971958,
+            0.008084015852085118,
+            0.08282849504320337
         ],
         [
-            0.9985269316603893,
-            -0.029801625521362188,
-            0.04534126007482662,
-            -0.06865025430125672
+            0.9990856275166191,
+            -0.012662982962167838,
+            0.040835741112708296,
+            -0.07000422209235062
         ],
         [
             0.0,
@@ -142,21 +151,21 @@
         ]
     ],
     "metrics": {
-        "board_mount_translation_error_mean_m": 0.004366141276544821,
-        "board_mount_translation_error_std_m": 0.0027715838872641413,
-        "board_mount_translation_error_max_m": 0.01889373656970742,
-        "board_mount_rotation_error_mean_deg": 1.0804924195349779,
-        "board_mount_rotation_error_std_deg": 0.9466661057263414,
-        "board_mount_rotation_error_max_deg": 5.598481295216165,
-        "robot_translation_span_m": 0.5119682689002764,
-        "robot_rotation_span_deg": 124.96784795475486,
+        "board_mount_translation_error_mean_m": 0.008037258737573173,
+        "board_mount_translation_error_std_m": 0.003807217482826625,
+        "board_mount_translation_error_max_m": 0.01974779722436575,
+        "board_mount_rotation_error_mean_deg": 2.168151029052408,
+        "board_mount_rotation_error_std_deg": 1.5874761922589464,
+        "board_mount_rotation_error_max_deg": 6.201946698318514,
+        "robot_translation_span_m": 0.8181377718592004,
+        "robot_rotation_span_deg": 114.32075281333412,
         "observability": {
-            "unique_pose_count": 50,
-            "significant_relative_rotation_count": 1221,
-            "maximum_relative_rotation_deg": 124.96784795475489,
-            "rotation_axis_diversity_score": 0.2416618637873753,
-            "rotational_excitation_sigma_min": 0.3870146711909225,
-            "rotational_excitation_condition_ratio": 0.5135183343452431,
+            "unique_pose_count": 59,
+            "significant_relative_rotation_count": 1711,
+            "maximum_relative_rotation_deg": 114.32075281333415,
+            "rotation_axis_diversity_score": 0.3478540753482689,
+            "rotational_excitation_sigma_min": 0.4831239930829348,
+            "rotational_excitation_condition_ratio": 0.6246637079062367,
             "thresholds": {
                 "duplicate_translation_m": 0.005,
                 "duplicate_rotation_deg": 2.0,
@@ -167,11 +176,11 @@
             },
             "failures": []
         },
-        "robot_camera_relative_rotation_angle_error_median_deg": 0.5116514500506852,
-        "robot_camera_relative_rotation_angle_error_p95_deg": 2.999522974225071
+        "robot_camera_relative_rotation_angle_error_median_deg": 1.258045843856955,
+        "robot_camera_relative_rotation_angle_error_p95_deg": 5.459230457538702
     },
     "input_dataset": {
-        "dataset_path": "/home/rohan/dev/data_collection/agentview_hand_calibration/20260713_174328_756210",
+        "dataset_path": "/home/rohan/dev/data_collection/agentview_hand_calibration/20260714_191712_242187",
         "schema_version": 2,
         "calibration_type": "eye_to_hand_fixed_camera",
         "camera_name": "agentview",
@@ -251,9 +260,9 @@
             "camera_T_board": "point_camera = camera_T_board @ point_board",
             "matrix_layout": "row_major"
         },
-        "dataset_id": "533b2889-e9bf-4312-9548-a786c836f4a9",
-        "created_at_utc": "2026-07-14T00:43:29.303860+00:00",
-        "capture_manifest_sha256": "6d280a4a67a8bb669810fd74d23beb8080bcaa24115eb3bf495c750f7df09452"
+        "dataset_id": "95596492-a414-4f44-a9f4-269b7b993ce1",
+        "created_at_utc": "2026-07-15T02:17:12.752467+00:00",
+        "capture_manifest_sha256": "79f6cc73c6a4ae3099d08a4e6d3d16bfcb14c89651a389be0ac6ff593ce7f0f7"
     },
     "matrix_conventions": {
         "base_T_camera": "point_base = base_T_camera @ point_camera",
@@ -262,5 +271,5 @@
         "matrix_layout": "row_major",
         "opencv_eye_to_hand_note": "Full base_T_gripper poses were inverted before cv2.calibrateHandEye; camera_T_board poses were not inverted."
     },
-    "computed_at": "2026-07-14T00:46:57.152384+00:00"
+    "computed_at": "2026-07-15T02:20:26.743073+00:00"
 }

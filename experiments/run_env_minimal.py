@@ -50,14 +50,22 @@ class Args:
     quest_translation_gain: float = 1.1
     quest_orientation_gain: float = 1.1
     quest_headset_yaw_degrees: float = 0.0
-    gripper_close_percentage: float = 0.5
+    gripper_close_percentage: float = 0.2
 
-    # Matches psi_franka_teleop's black_gello camera setup.
+    # RealSense setup matching psi_franka_teleop's black_gello configuration.
     agentview_camera_sn: str = "327122072658"
     wrist_camera_sn: str = "244222077552"
     camera_width: int = 640
     camera_height: int = 480
     camera_fps: int = 30
+
+    # Background acquisition readiness, liveness, and pose-alignment bounds.
+    sensor_ready_timeout: float = 5.0
+    camera_stale_after: float = 0.5
+    robot_state_buffer_seconds: float = 5.0
+    robot_state_stale_after: float = 0.5
+    robot_alignment_max_bracket_ms: float = 75.0
+    robot_alignment_wait_timeout: float = 0.5
 
     enable_tactile: bool = True
     tactile_driver_src_path: str = (
@@ -74,13 +82,14 @@ class Args:
     zarr_flush_frames: int = 8
     zarr_writer_queue_size: int = 2
     rgb_jpeg_quality: int = 90
-    data_dir: str = "/home/rohan/dev/data_collection/testing"
+    data_dir: str = "/home/rohan/dev/data_collection/peg_screw"
     task: Optional[str] = None
 
     verbose: bool = True
 
 
 def _create_cameras(args: Args):
+    from gello.cameras.background_camera import BackgroundCamera
     from gello.cameras.realsense_camera import RealSenseCamera
 
     camera_serials = {
@@ -90,16 +99,39 @@ def _create_cameras(args: Args):
     cameras = {}
     try:
         for name, serial_number in camera_serials.items():
-            cameras[name] = RealSenseCamera(
-                device_id=serial_number,
-                width=args.camera_width,
-                height=args.camera_height,
-                fps=args.camera_fps,
-                enable_infrared=True,
-                # black_gello records /depth/image_rect_raw, not the aligned
-                # depth topic. Keep pixels in the raw depth optical geometry.
-                align_depth_to_color=False,
-            )
+            camera = None
+            try:
+                camera = RealSenseCamera(
+                    device_id=serial_number,
+                    width=args.camera_width,
+                    height=args.camera_height,
+                    fps=args.camera_fps,
+                    enable_infrared=True,
+                    # black_gello records /depth/image_rect_raw, not the aligned
+                    # depth topic. Keep pixels in the raw depth optical geometry.
+                    align_depth_to_color=False,
+                )
+                cameras[name] = BackgroundCamera(
+                    camera,
+                    name=name,
+                    stale_after_s=args.camera_stale_after,
+                    buffer_size=2,
+                )
+            except BaseException:
+                if name not in cameras:
+                    close_if_available(camera)
+                raise
+        deadline = time.monotonic() + args.sensor_ready_timeout
+        for name, camera in cameras.items():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0.0:
+                raise TimeoutError(
+                    f"Timed out waiting for asynchronous camera {name}"
+                )
+            if not camera.wait_for_first_frame(remaining):
+                raise TimeoutError(
+                    f"Timed out waiting for asynchronous camera {name}"
+                )
     except BaseException:
         close_all(cameras.values())
         raise
@@ -184,6 +216,8 @@ def main(args: Args):
 
     cameras = {}
     tactile_reader = None
+    robot_client = None
+    robot_state_sampler = None
     env = None
     agent = None
     data_collector = None
@@ -194,13 +228,47 @@ def main(args: Args):
         tactile_reader = _create_tactile_reader(args)
 
         robot_client = PandaRobot("OSC_POSE", gripper_type="franka")
+
+        agent = _create_quest_agent(args, robot_client)
+
+        print("Going to start position")
+        robot_client.reset()
+
+        from gello.sensors.async_robot_state import DeoxysRobotStateSampler
+
+        robot_state_sampler = DeoxysRobotStateSampler(
+            robot_client,
+            buffer_seconds=args.robot_state_buffer_seconds,
+            expected_hz=100.0,
+            stale_after_s=args.robot_state_stale_after,
+            trim_source_buffers=True,
+            source_buffer_tail_samples=10,
+        )
         env = RobotEnv(
             robot_client,
             control_rate_hz=args.hz,
             camera_dict=cameras,
             save_depth_obs=True,
             tactile_reader=tactile_reader,
+            robot_state_sampler=robot_state_sampler,
+            robot_alignment_camera="wrist" if args.save_zarr else None,
+            robot_alignment_max_bracket_interval_ns=int(
+                round(args.robot_alignment_max_bracket_ms * 1_000_000.0)
+            ),
+            robot_alignment_wait_timeout_s=(
+                args.robot_alignment_wait_timeout
+            ),
         )
+        # RobotEnv owns the sampler after successful construction.
+        robot_state_sampler = None
+        env.wait_until_ready(args.sensor_ready_timeout)
+        if args.save_zarr:
+            # The cameras may have been streaming while the robot was resetting.
+            # Advance them past robot-sampler readiness so the first idle
+            # observation is guaranteed to lie inside the pose history.
+            env.wait_for_camera_frames_after_wall_time(
+                time.time_ns(), args.sensor_ready_timeout
+            )
 
         env_args = {
             "env_name": "EnvRealPandaDeoxys",
@@ -209,7 +277,9 @@ def main(args: Args):
             "env_kwargs": {
                 "camera_dict": camera_config,
                 "control_freq": 20,
+                "deoxys_control_freq_hz": 20,
                 "teleop_loop_target_hz": args.hz,
+                "recorder_row_policy": "one_row_per_completed_control_command",
                 "controller_type": "OSC_POSE",
                 "use_depth_obs": True,
                 "state_freq": 100.0,
@@ -220,13 +290,27 @@ def main(args: Args):
                 "reset_joint_positions": env.robot().reset_joint_positions,
                 "tactile_enabled": args.enable_tactile,
                 "tactile_sensor_metadata": env.tactile_metadata(),
+                "acquisition_mode": "async_timestamped_snapshots",
+                "camera_sampling_policy": "latest_cached",
+                "episode_first_frame_policy": (
+                    "left_ir_exposure_after_episode_start"
+                ),
+                "camera_stale_after_s": args.camera_stale_after,
+                "robot_state_buffer_seconds": args.robot_state_buffer_seconds,
+                "robot_state_stale_after_s": args.robot_state_stale_after,
+                "robot_host_time_mapping": (
+                    "device_time_sliding_min_with_receipt_fallback"
+                ),
+                "deoxys_source_buffers_pruned": True,
+                "deoxys_source_buffer_tail_samples": 10,
+                "robot_alignment_max_bracket_ms": (
+                    args.robot_alignment_max_bracket_ms
+                ),
+                "robot_alignment_wait_timeout_s": (
+                    args.robot_alignment_wait_timeout
+                ),
             },
         }
-
-        agent = _create_quest_agent(args, robot_client)
-
-        print("Going to start position")
-        robot_client.reset()
 
         if args.save_zarr:
             from gello.data_utils.demo_collection_screen import Screen
@@ -299,6 +383,11 @@ def main(args: Args):
                     camera_calibrations=env.camera_calibrations(),
                     tactile_metadata=env.tactile_metadata(),
                 )
+                episode_camera_floor_wall_time_ns = time.time_ns()
+                env.wait_for_camera_frames_after_wall_time(
+                    episode_camera_floor_wall_time_ns,
+                    args.sensor_ready_timeout,
+                )
                 obs = env.get_obs()
                 frequencies = []
                 previous_sample_time = time.monotonic()
@@ -313,6 +402,7 @@ def main(args: Args):
                     raise KeyboardInterrupt
                 data_collector.end_episode(success=True)
                 env.robot().reset()
+                env.wait_until_ready(args.sensor_ready_timeout)
                 agent.reset_internal_state()
                 state = "idle"
                 if not screen.update_state(state):
@@ -330,6 +420,7 @@ def main(args: Args):
                     raise KeyboardInterrupt
                 data_collector.end_episode(success=False)
                 env.robot().reset()
+                env.wait_until_ready(args.sensor_ready_timeout)
                 agent.reset_internal_state()
                 state = "idle"
                 if not screen.update_state(state):
@@ -361,8 +452,10 @@ def main(args: Args):
         if env is not None:
             resources.append(env)
         else:
+            resources.append(robot_state_sampler)
             resources.extend(cameras.values())
             resources.append(tactile_reader)
+        resources.append(robot_client)
         cleanup_errors = close_all(resources)
         for obj, error in cleanup_errors:
             print(

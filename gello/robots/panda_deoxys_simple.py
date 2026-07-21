@@ -6,10 +6,12 @@ import pathlib
 from collections import namedtuple
 
 import numpy as np
+
 # import pybullet as p
 
 
 from gello.robots.robot import Robot
+
 # from gello.pymodbus_robotiq.robotiq_2f_gripper import Robotiq2FingerGripper
 
 import deoxys
@@ -26,14 +28,13 @@ class PandaRobot(Robot):
     """A class representing a UR robot."""
 
     def __init__(
-            self, 
-            controller_type,
-            gripper_type="franka",
-            *,
-            reset_on_init=True,
-            # robot_ip: str = "100.97.47.74",
-        ):
-
+        self,
+        controller_type,
+        gripper_type="franka",
+        *,
+        reset_on_init=True,
+        # robot_ip: str = "100.97.47.74",
+    ):
         from deoxys.franka_interface import FrankaInterface
 
         # self.robot = RobotInterface(
@@ -46,7 +47,7 @@ class PandaRobot(Robot):
         self._closed = False
         print(f"Using config at : {os.path.join(config_root)} charmander.yml")
         self.robot_interface = FrankaInterface(
-            general_cfg_file=os.path.join(config_root, "charmander.yml"), # TODO check
+            general_cfg_file=os.path.join(config_root, "charmander.yml"),  # TODO check
             control_freq=20,
             state_freq=100,
             control_timeout=1.0,
@@ -64,28 +65,38 @@ class PandaRobot(Robot):
         self.controller_type = controller_type
         if controller_type == "OSC_POSE":
             # self.controller_cfg_file = os.path.join(config_root, "osc-pose-controller.yml") # TODO check
-            self.controller_cfg_file = os.path.join(config_root, "osc-pose-controller-absolute.yml")  # TODO check
+            self.controller_cfg_file = os.path.join(
+                config_root, "osc-pose-controller-absolute.yml"
+            )  # TODO check
         elif controller_type == "JOINT_IMPEDANCE":
-            self.controller_cfg_file = os.path.join(config_root, "joint-impedance-controller.yml") # TODO check
+            self.controller_cfg_file = os.path.join(
+                config_root, "joint-impedance-controller.yml"
+            )  # TODO check
         else:
             raise NotImplementedError
         self.controller_cfg = YamlConfig(self.controller_cfg_file).as_easydict()
 
         self.delta_control = self.controller_cfg["is_delta"]
-        
+
         # Using joint position control to reset robot
         self.reset_controller_type = "JOINT_POSITION"
-        self.reset_controller_cfg = YamlConfig(os.path.join(config_root, "joint-position-controller.yml")).as_easydict()
+        self.reset_controller_cfg = YamlConfig(
+            os.path.join(config_root, "joint-position-controller.yml")
+        ).as_easydict()
 
         # Golden resetting joints
+        # self.reset_joint_positions = [
+        #     0.09162008114028396,
+        #     -0.19826458111314524,
+        #     -0.01990020486871322,
+        #     -2.4732269941140346,
+        #     -0.01307073642274261,
+        #     2.30396583422025,
+        #     0.8480939705504309,
+        # ]
+
         self.reset_joint_positions = [
-            0.09162008114028396,
-            -0.19826458111314524,
-            -0.01990020486871322,
-            -2.4732269941140346,
-            -0.01307073642274261,
-            2.30396583422025,
-            0.8480939705504309,
+            -0.097, 0.129, 0.307, -1.951, -0.15, 2.034, 0.15
         ]
 
         # # Resetting positions in Kitchen
@@ -99,16 +110,13 @@ class PandaRobot(Robot):
         #     0.04139311
         # ]
 
-
         if reset_on_init:
-            self.reset() # self.robot.go_home()
+            self.reset()  # self.robot.go_home()
 
         # self.robot.start_joint_impedance()
         # self.gripper.goto(width=MAX_OPEN, speed=255, force=255)
         # time.sleep(1)
 
-
-    
     def wait_until_ready(self, timeout_seconds: float = 10.0) -> None:
         """Wait for the first arm and Franka-gripper state packets."""
         timeout_seconds = float(timeout_seconds)
@@ -117,9 +125,8 @@ class PandaRobot(Robot):
         deadline = time.monotonic() + timeout_seconds
         while True:
             arm_ready = bool(self.robot_interface._state_buffer)
-            gripper_ready = (
-                self.gripper_type != "franka"
-                or bool(self.robot_interface._gripper_state_buffer)
+            gripper_ready = self.gripper_type != "franka" or bool(
+                self.robot_interface._gripper_state_buffer
             )
             if arm_ready and gripper_ready:
                 return
@@ -130,51 +137,67 @@ class PandaRobot(Robot):
                 if not gripper_ready:
                     missing.append("Franka gripper")
                 raise TimeoutError(
-                    "Timed out waiting for initial "
-                    + " and ".join(missing)
-                    + " state"
+                    "Timed out waiting for initial " + " and ".join(missing) + " state"
                 )
             time.sleep(0.01)
 
-    def reset(self):
+    def _send_control(self, controller_type, action, controller_cfg) -> None:
+        """Send one arm command through Deoxys."""
+        control_action = np.asarray(action, dtype=float).copy()
+        self.robot_interface.control(
+            controller_type=controller_type,
+            action=control_action,
+            controller_cfg=controller_cfg,
+        )
 
-        #TODO move this down below later
+    def reset(self, timeout_seconds: float = 30.0) -> None:
+        timeout_seconds = float(timeout_seconds)
+        if not np.isfinite(timeout_seconds) or timeout_seconds <= 0.0:
+            raise ValueError("timeout_seconds must be finite and positive")
+        deadline = time.monotonic() + timeout_seconds
+
+        # TODO move this down below later
 
         if self.gripper_type == "robotiq":
             self.gripper_interface.grasp(-1)
         self.robot_interface.reset()
-        time.sleep(1.0)
         print("restarting the robot interface")
 
-        action = self.reset_joint_positions + [-1.0]
+        target_joints = np.asarray(self.reset_joint_positions, dtype=float)
+        action = np.concatenate((target_joints, [-1.0]))
 
-        assert self.reset_controller_type == "JOINT_POSITION", self.reset_controller_type
+        assert (
+            self.reset_controller_type == "JOINT_POSITION"
+        ), self.reset_controller_type
 
         while True:
             if len(self.robot_interface._state_buffer) > 0:
+                current_joints = np.asarray(
+                    self.robot_interface._state_buffer[-1].q, dtype=float
+                )
+                if current_joints.shape != target_joints.shape:
+                    raise RuntimeError(
+                        "Robot joint state has shape "
+                        f"{current_joints.shape}; expected {target_joints.shape}"
+                    )
+                if not np.all(np.isfinite(current_joints)):
+                    raise RuntimeError("Robot joint state contains non-finite values")
                 # logger.info(f"Current Robot joint: {np.round(self.robot_interface.last_q, 3)}")
                 # logger.info(f"Desired Robot joint: {np.round(self.robot_interface.last_q_d, 3)}")
-                if (
-                    np.max(
-                        np.abs(
-                            np.array(self.robot_interface._state_buffer[-1].q)
-                            - np.array(self.reset_joint_positions)
-                        )
-                    )
-                    < 1e-3
-                ):
+                if np.max(np.abs(current_joints - target_joints)) < 1e-3:
                     break
-            self.robot_interface.control(
-                controller_type=self.reset_controller_type,
-                action=action,
-                controller_cfg=self.reset_controller_cfg,
+            if time.monotonic() >= deadline:
+                raise TimeoutError(
+                    f"Timed out resetting Panda after {timeout_seconds:.3f} seconds"
+                )
+            self._send_control(
+                self.reset_controller_type,
+                action,
+                self.reset_controller_cfg,
             )
         # if self.gripper_type == "robotiq":
         #     self.gripper_interface.grasp(-1)
 
-        # We added this sleep here to give the C++ controller time to reset from joint control mode to no control mode
-        # to prevent some issues.
-        time.sleep(1.0)
         print("RESET DONE")
 
     def num_dofs(self) -> int:
@@ -246,7 +269,7 @@ class PandaRobot(Robot):
 
         joint_state = {
             "joint_positions": np.array(joint_positions),
-            "joint_velocities": np.array(joint_velocities)
+            "joint_velocities": np.array(joint_velocities),
         }
 
         return joint_state
@@ -262,7 +285,6 @@ class PandaRobot(Robot):
         return np.array(gripper_pos)
 
     # def get_robot_state(self):
-
 
     def step(self, action: np.ndarray) -> tuple:
         """
@@ -298,16 +320,16 @@ class PandaRobot(Robot):
             #         action=action,
             #         controller_cfg=self.controller_cfg
             #     )
-            if action[-1] < 0.01: # ~0
-                action = np.array(list(action[:-1])+[-1.])
+            if action[-1] < 0.01:  # ~0
+                action = np.array(list(action[:-1]) + [-1.0])
             else:
-                action = np.array(list(action[:-1])+[0.])
-            self.robot_interface.control(
-                controller_type=self.controller_type,
-                action=action,
-                controller_cfg=self.controller_cfg
+                action = np.array(list(action[:-1]) + [0.0])
+            self._send_control(
+                self.controller_type,
+                action,
+                self.controller_cfg,
             )
-            return (action, )
+            return (action,)
         elif self.controller_type == "OSC_POSE":
             ### The teleop action will always be an absolute action
             current_pose = self.robot_interface.last_eef_pose
@@ -321,15 +343,12 @@ class PandaRobot(Robot):
             gripper_act = action[-1]
 
             quat_diff = transform_utils.quat_distance(target_quat, current_quat)
-            axis_angle_diff = self._quat_to_shortest_axis_angle(
-                quat_diff
-            ).tolist()
+            axis_angle_diff = self._quat_to_shortest_axis_angle(quat_diff).tolist()
             action_pos = ((np.array(target_pos) - np.array(current_pos)) * 10).tolist()
 
             delta_action = action_pos + axis_angle_diff + [gripper_act]
 
             if self.delta_control:
-
                 action = delta_action
 
             else:
@@ -340,7 +359,13 @@ class PandaRobot(Robot):
                     target_quat
                 ).tolist()
                 gripper_act = action[-1]
-                action = target_pos + target_axis_angle + [gripper_act]
+                action = np.concatenate(
+                    (
+                        np.asarray(target_pos, dtype=float),
+                        np.asarray(target_axis_angle, dtype=float),
+                        np.asarray([gripper_act], dtype=float),
+                    )
+                )
 
             # Call interface to command robot
             if self.gripper_type == "franka":
@@ -348,16 +373,16 @@ class PandaRobot(Robot):
                 control_action[-1] = self._normalized_gripper_to_franka_action(
                     gripper_act
                 )
-                self.robot_interface.control(
-                    controller_type=self.controller_type,
-                    action=control_action,
-                    controller_cfg=self.controller_cfg
+                self._send_control(
+                    self.controller_type,
+                    control_action,
+                    self.controller_cfg,
                 )
             elif self.gripper_type == "robotiq":
-                self.robot_interface.control(
-                    controller_type=self.controller_type,
-                    action=action,
-                    controller_cfg=self.controller_cfg
+                self._send_control(
+                    self.controller_type,
+                    action,
+                    self.controller_cfg,
                 )
                 robotiq_grasp_act = 2 * gripper_act + 1  # [-1,1]
                 self.gripper_interface.grasp(robotiq_grasp_act)
@@ -367,6 +392,7 @@ class PandaRobot(Robot):
             return (delta_action, action)
 
         print("DONE COMMAND")
+
     def command_joint_state(self, joint_state: np.ndarray) -> None:
         """
         This robot will not implement this method
@@ -392,7 +418,7 @@ class PandaRobot(Robot):
         gripper_pos = self.get_gripper_state()
         return {
             "joint_positions": joint_state["joint_positions"],
-            "joint_velocities": joint_state["joint_velocities"], # unused?
+            "joint_velocities": joint_state["joint_velocities"],  # unused?
             "eef_pos": eef_pos,
             "eef_quat": eef_quat,
             "eef_axis_angle": eef_angle,
