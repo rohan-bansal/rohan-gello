@@ -20,6 +20,7 @@ class OculusReader:
             port = 5555,
             APK_name='com.rail.oculus.teleop',
             print_FPS=False,
+            keep_awake=True,
             run=True
         ):
         self.running = False
@@ -32,6 +33,10 @@ class OculusReader:
         self.port = port
         self.APK_name = APK_name
         self.print_FPS = print_FPS
+        self.keep_awake = keep_awake
+        self._previous_stay_awake_setting = None
+        self._keep_awake_active = False
+        self._proximity_override_active = False
         if self.print_FPS:
             self.fps_counter = FPSCounter()
 
@@ -44,15 +49,73 @@ class OculusReader:
         self.stop()
 
     def run(self):
+        self._enable_keep_awake()
         self.running = True
         self.device.shell('am start -n "com.rail.oculus.teleop/com.rail.oculus.teleop.MainActivity" -a android.intent.action.MAIN -c android.intent.category.LAUNCHER')
-        self.thread = threading.Thread(target=self.device.shell, args=("logcat -T 0", self.read_logcat_by_line))
+        self.thread = threading.Thread(
+            target=self.device.shell,
+            args=("logcat -T 0", self.read_logcat_by_line),
+            daemon=True,
+        )
         self.thread.start()
 
     def stop(self):
         self.running = False
-        if hasattr(self, 'thread'):
-            self.thread.join()
+        try:
+            if hasattr(self, 'thread'):
+                self.thread.join(timeout=2.0)
+        finally:
+            self._restore_keep_awake()
+
+    def _enable_keep_awake(self):
+        if not self.keep_awake or self._keep_awake_active:
+            return
+        try:
+            previous = self.device.shell(
+                'settings get global stay_on_while_plugged_in'
+            ).strip()
+            if previous != 'null' and not previous.isdigit():
+                previous = '0'
+            self._previous_stay_awake_setting = previous
+            # Keep Horizon OS awake while the headset is powered over USB and
+            # wake it before starting the native teleoperation activity. Quest
+            # has a separate proximity sleep path, so temporarily report the
+            # headset as mounted for an eight-hour maximum session.
+            self.device.shell('svc power stayon true')
+            self._keep_awake_active = True
+            self.device.shell('input keyevent KEYCODE_WAKEUP')
+            self.device.shell(
+                'am broadcast '
+                '-a com.oculus.vrpowermanager.prox_close '
+                '--ei duration 28800000'
+            )
+            self._proximity_override_active = True
+        except RuntimeError:
+            eprint('Unable to enable keep-awake mode on the headset.')
+            self._restore_keep_awake()
+
+    def _restore_keep_awake(self):
+        if not self._keep_awake_active:
+            return
+        try:
+            if self._proximity_override_active:
+                self.device.shell(
+                    'am broadcast '
+                    '-a com.oculus.vrpowermanager.automation_disable'
+                )
+            if self._previous_stay_awake_setting == 'null':
+                self.device.shell(
+                    'settings delete global stay_on_while_plugged_in'
+                )
+            else:
+                self.device.shell(
+                    'settings put global stay_on_while_plugged_in '
+                    + self._previous_stay_awake_setting
+                )
+        except RuntimeError:
+            eprint('Unable to restore the headset keep-awake setting.')
+        self._proximity_override_active = False
+        self._keep_awake_active = False
 
     def get_network_device(self, client, retry=0):
         try:
