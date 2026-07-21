@@ -59,6 +59,23 @@ class Quest_Agent():
     OCULUS_DEBUG_INTERVAL_S = 0.5
     MAX_TELEOP_GAIN = 2.0
     DEFAULT_GRIPPER_CLOSE_PERCENTAGE = 0.33
+    CONTROLLER_NAMES = {
+        "left": "LeftController",
+        "right": "RightController",
+    }
+    CONTROLLER_POSE_KEYS = {"left": "l", "right": "r"}
+    CONTROLLER_BUTTON_KEYS = {
+        "left": (
+            "X", "Y", "LTr", "LG", "LJ", "leftTrig", "leftGrip", "leftJS"
+        ),
+        "right": (
+            "A", "B", "RTr", "RG", "RJ", "rightTrig", "rightGrip", "rightJS"
+        ),
+    }
+    # Class defaults preserve behavior for lightweight tests that construct an
+    # instance with __new__ rather than calling __init__.
+    controller_side = "right"
+    controller_name = "RightController"
     # OculusReader reports poses in headset coordinates: +X headset-right,
     # +Y up, and -Z headset-forward. With a neck-mounted headset facing the
     # same direction as the operator/controllers, map those axes to Panda -Y,
@@ -79,10 +96,16 @@ class Quest_Agent():
         orientation_gain=1.0,
         headset_yaw_degrees=0.0,
         gripper_close_percentage=DEFAULT_GRIPPER_CLOSE_PERCENTAGE,
+        controller_side="right",
     ):
         # TODO maybe find a way to not need the robot interface passed into client
 
         self.robot_interface = robot_interface
+
+        self.controller_side = str(controller_side).strip().lower()
+        if self.controller_side not in self.CONTROLLER_NAMES:
+            raise ValueError("controller_side must be 'left' or 'right'")
+        self.controller_name = self.CONTROLLER_NAMES[self.controller_side]
 
         self.debug = debug
         self.translation_gain = float(translation_gain)
@@ -140,10 +163,11 @@ class Quest_Agent():
 
         if self.debug:
             print(
-                "[Quest debug] controls: right side grip=engage/start demo; "
-                "right index trigger=binary gripper "
+                f"[Quest debug] controls: {self.controller_side} side "
+                "grip=engage/start demo; "
+                f"{self.controller_side} index trigger=binary gripper "
                 f"(released=-1.0, pressed={self.gripper_close_percentage:.2f}); "
-                "right joystick click="
+                f"{self.controller_side} joystick click="
                 f"pose re-anchor; orientation=base-frame at "
                 f"{self.orientation_gain:.2f} gain; translation="
                 f"{self.translation_gain:.2f} gain; headset yaw correction="
@@ -339,28 +363,23 @@ class Quest_Agent():
             return
         self._last_oculus_debug_time = now
 
+        side = getattr(self, "controller_side", "right")
+        controller_name = self.CONTROLLER_NAMES[side]
+        pose_key = self.CONTROLLER_POSE_KEYS[side]
+        button_keys = set(self.CONTROLLER_BUTTON_KEYS[side])
         pose_keys = sorted(pose_data) if isinstance(pose_data, dict) else None
-        raw_right = None
+        raw_selected = None
         if isinstance(button_data, dict):
-            raw_right = {
+            raw_selected = {
                 key: button_data.get(key, "<missing>")
-                for key in (
-                    "RJ",
-                    "rightJS",
-                    "RTr",
-                    "rightTrig",
-                    "RG",
-                    "rightGrip",
-                    "A",
-                    "B",
-                )
+                for key in self.CONTROLLER_BUTTON_KEYS[side]
             }
 
-        mapped_right = None
-        if isinstance(controllers, dict) and "RightController" in controllers:
-            right_controller = controllers["RightController"]
-            mapped_right = {
-                key: right_controller.get(key)
+        mapped_selected = None
+        if isinstance(controllers, dict) and controller_name in controllers:
+            selected_controller = controllers[controller_name]
+            mapped_selected = {
+                key: selected_controller.get(key)
                 for key in (
                     "AxisClicked",
                     "Trigger",
@@ -372,34 +391,36 @@ class Quest_Agent():
                 )
             }
 
-        right_button_keys = {
-            "A",
-            "B",
-            "RTr",
-            "RG",
-            "RJ",
-            "rightTrig",
-            "rightGrip",
-            "rightJS",
-        }
         if stale:
             status = "STALE_CONTROLLER_DATA"
         elif isinstance(pose_data, dict) and isinstance(button_data, dict):
             if not pose_data and not button_data:
-                status = "NO_CONTROLLER_DATA (wake/check tracking for right controller)"
-            elif right_button_keys.intersection(button_data) and "r" not in pose_data:
-                status = "RIGHT_POSE_MISSING (right buttons arrived without a pose)"
-            elif "r" in pose_data and not self._is_valid_pose_matrix(
-                pose_data["r"]
+                status = (
+                    "NO_CONTROLLER_DATA (wake/check tracking for "
+                    f"{side} controller)"
+                )
+            elif (
+                button_keys.intersection(button_data)
+                and pose_key not in pose_data
             ):
-                status = "RIGHT_POSE_INVALID (waiting for right-controller tracking)"
+                status = (
+                    f"{side.upper()}_POSE_MISSING "
+                    f"({side} buttons arrived without a pose)"
+                )
+            elif pose_key in pose_data and not self._is_valid_pose_matrix(
+                pose_data[pose_key]
+            ):
+                status = (
+                    f"{side.upper()}_POSE_INVALID "
+                    f"(waiting for {side}-controller tracking)"
+                )
             else:
                 status = "fresh"
         else:
             status = "fresh"
         print(
             f"[Quest debug] {status} poses={pose_keys} "
-            f"raw_right={raw_right} mapped_right={mapped_right}",
+            f"raw_{side}={raw_selected} mapped_{side}={mapped_selected}",
             flush=True,
         )
 
@@ -554,8 +575,8 @@ class Quest_Agent():
         with self.controller_state_lock:
             controllers = self._get_controller_inputs()
 
-            while "RightController" not in controllers:
-                # Require a fresh right-controller frame before re-engaging.
+            while self.controller_name not in controllers:
+                # Require a fresh selected-controller frame before re-engaging.
                 self.grip_pressed = False
                 self.trigger_pressed = False
                 self.controller_offset_reset = False
@@ -569,7 +590,7 @@ class Quest_Agent():
         with self.controller_state_lock:
             controllers = self._get_controller_inputs()
 
-            if "RightController" not in controllers:
+            if self.controller_name not in controllers:
                 # A disconnect or stale frame must release the teleop clutch.
                 self.grip_pressed = False
                 self.trigger_pressed = False
@@ -578,13 +599,11 @@ class Quest_Agent():
                 self.initialize_pose = True
                 time.sleep(0.001)
                 # Return so the teleop UI and other sensor streams remain
-                # responsive while the right controller is unavailable.
+                # responsive while the selected controller is unavailable.
                 return None
 
             for controller in controllers:
-                # TODO: for now, we ignore the left controller, however this needs to be changed in the future,
-                # TODO: for example, for bimanual teleop
-                if controller == "LeftController":
+                if controller != self.controller_name:
                     continue
                 controller_state = controllers[controller]
                 if controller_state["IsTracked"] == 1:
@@ -605,13 +624,13 @@ class Quest_Agent():
                         controller_state.get("Trigger", False)
                     )
 
-                    # Primary ('A') button, used to decide whether to save a demo
+                    # Primary button (A on right, X on left) saves the demo.
                     if controller_state["PrimaryButton"]:
                         save_demo = True
                     else:
                         save_demo = False
 
-                    # Secondary ('B') button, use to delete the currently recording demo
+                    # Secondary button (B on right, Y on left) deletes the demo.
                     if controller_state["SecondaryButton"]:
                         delete_demo = True
                     else:
@@ -625,7 +644,10 @@ class Quest_Agent():
                     # fixed headset-to-Panda mapping for this physical layout.
                     axis_clicked = controller_state["AxisClicked"]
                     if axis_clicked and not self.controller_offset_reset:
-                        print("Right joystick clicked: re-anchor controller pose")
+                        print(
+                            f"{self.controller_side.capitalize()} joystick "
+                            "clicked: re-anchor controller pose"
+                        )
                         print(
                             "Headset-to-Panda transform:\n"
                             f"{quaternion.as_rotation_matrix(self.controller_offset)}"

@@ -232,8 +232,10 @@ class QuestRL2TransformTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, r"in \[0, 1\]"):
                     Quest_Agent._trigger_to_gripper_action(True, value)
 
-    def test_side_grip_engages_and_index_trigger_controls_gripper(self):
+    def _make_controller_agent(self, side, controller_state):
         agent = Quest_Agent.__new__(Quest_Agent)
+        agent.controller_side = side
+        agent.controller_name = Quest_Agent.CONTROLLER_NAMES[side]
         agent.controller_state_lock = threading.Lock()
         agent.grip_pressed = False
         agent.trigger_pressed = False
@@ -252,7 +254,12 @@ class QuestRL2TransformTest(unittest.TestCase):
         agent.robot_interface = type(
             "FakeRobotInterface", (), {"last_eef_pose": np.eye(4)}
         )()
+        agent._get_controller_inputs = lambda: {
+            agent.controller_name: controller_state
+        }
+        return agent
 
+    def test_side_grip_engages_and_index_trigger_controls_gripper(self):
         right_controller = {
             "IsTracked": 1,
             "Grip": True,
@@ -264,9 +271,7 @@ class QuestRL2TransformTest(unittest.TestCase):
             "Position": {"x": 0.0, "y": 0.0, "z": 0.0},
             "Rotation": {"x": 0.0, "y": 0.0, "z": 0.0, "w": 1.0},
         }
-        agent._get_controller_inputs = lambda: {
-            "RightController": right_controller
-        }
+        agent = self._make_controller_agent("right", right_controller)
 
         engaged_state = agent.get_controller_state()
         self.assertTrue(engaged_state["engaged"])
@@ -279,6 +284,26 @@ class QuestRL2TransformTest(unittest.TestCase):
         released_state = agent.get_controller_state()
         self.assertFalse(released_state["engaged"])
         self.assertEqual(released_state["gripper_act"][0], -1.0)
+
+    def test_left_controller_can_be_selected(self):
+        left_controller = {
+            "IsTracked": 1,
+            "Grip": True,
+            "Trigger": True,
+            "TriggerValue": 1.0,
+            "PrimaryButton": True,
+            "SecondaryButton": False,
+            "AxisClicked": False,
+            "Position": {"x": 0.0, "y": 0.0, "z": 0.0},
+            "Rotation": {"x": 0.0, "y": 0.0, "z": 0.0, "w": 1.0},
+        }
+        agent = self._make_controller_agent("left", left_controller)
+
+        state = agent.get_controller_state()
+
+        self.assertTrue(state["engaged"])
+        self.assertTrue(state["save_demo"])
+        self.assertAlmostEqual(state["gripper_act"][0], 0.33)
 
     def test_missing_right_controller_returns_without_blocking(self):
         agent = Quest_Agent.__new__(Quest_Agent)

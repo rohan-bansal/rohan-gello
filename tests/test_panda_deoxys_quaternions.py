@@ -80,6 +80,33 @@ class PandaDeoxysQuaternionTest(unittest.TestCase):
             atol=1e-12,
         )
 
+    def test_no_gripper_mode_keeps_required_deoxys_placeholder(self):
+        class FakeRobotInterface:
+            last_eef_pose = np.eye(4)
+
+            def __init__(self):
+                self.control_calls = []
+
+            def control(self, *, controller_type, action, controller_cfg):
+                self.control_calls.append(np.asarray(action).copy())
+
+        robot = PandaRobot.__new__(PandaRobot)
+        robot.robot_interface = FakeRobotInterface()
+        robot.controller_type = "OSC_POSE"
+        robot.controller_cfg = {"is_delta": False}
+        robot.delta_control = False
+        robot.gripper_type = "none"
+        logical_action = np.asarray(
+            [0.4, -0.1, 0.3, 0.0, 0.0, 0.0, 1.0, -1.0]
+        )
+
+        _, recorded_action = robot.step(logical_action)
+
+        self.assertEqual(robot.robot_interface.control_calls[0].shape, (7,))
+        self.assertEqual(robot.robot_interface.control_calls[0][-1], -1.0)
+        self.assertEqual(recorded_action.shape, (7,))
+        self.assertEqual(recorded_action[-1], -1.0)
+
     def test_close_is_idempotent_and_releases_both_interfaces(self):
         class FakeRobotInterface:
             def __init__(self):

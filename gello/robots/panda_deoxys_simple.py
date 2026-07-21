@@ -27,15 +27,47 @@ MAX_OPEN = 0.09
 class PandaRobot(Robot):
     """A class representing a UR robot."""
 
+    AISLE_ROBOT_RESET_JOINT_POSITIONS = (
+        -0.097,
+        0.129,
+        0.307,
+        -1.951,
+        -0.15,
+        2.034,
+        0.15,
+    )
+
+    WINDOW_ROBOT_RESET_JOINT_POSITIONS = (
+        -0.63, -0.302, 0.306, -2.789, 0.035, 2.487, 2.126
+    )
+
+    # Preserve the original PandaRobot() behavior for callers that do not
+    # select a named reset position.
+    DEFAULT_RESET_JOINT_POSITIONS = AISLE_ROBOT_RESET_JOINT_POSITIONS
+
     def __init__(
         self,
         controller_type,
         gripper_type="franka",
         *,
         reset_on_init=True,
+        reset_joint_positions=None,
         # robot_ip: str = "100.97.47.74",
     ):
         from deoxys.franka_interface import FrankaInterface
+
+        self.gripper_type = (
+            "none" if gripper_type is None else str(gripper_type).lower()
+        )
+        if self.gripper_type not in ("franka", "robotiq", "none"):
+            raise ValueError(
+                "gripper_type must be 'franka', 'robotiq', or 'none'"
+            )
+        self.reset_joint_positions = self._validate_reset_joint_positions(
+            self.DEFAULT_RESET_JOINT_POSITIONS
+            if reset_joint_positions is None
+            else reset_joint_positions
+        ).tolist()
 
         # self.robot = RobotInterface(
         #     ip_address=robot_ip,
@@ -51,14 +83,14 @@ class PandaRobot(Robot):
             control_freq=20,
             state_freq=100,
             control_timeout=1.0,
-            has_gripper=True,
+            has_gripper=self.has_gripper,
+            automatic_gripper_reset=self.has_gripper,
             use_visualizer=False,
         )
 
-        self.gripper_type = gripper_type
-
+        self.gripper_interface = None
         if self.gripper_type == "franka":
-            self.gripper_interface = None
+            pass
         elif self.gripper_type == "robotiq":
             self.gripper_interface = Robotiq2FingerGripper()
 
@@ -95,10 +127,6 @@ class PandaRobot(Robot):
         #     0.8480939705504309,
         # ]
 
-        self.reset_joint_positions = [
-            -0.097, 0.129, 0.307, -1.951, -0.15, 2.034, 0.15
-        ]
-
         # # Resetting positions in Kitchen
         # self.reset_joint_positions = [
         #     -0.0097146,
@@ -116,6 +144,19 @@ class PandaRobot(Robot):
         # self.robot.start_joint_impedance()
         # self.gripper.goto(width=MAX_OPEN, speed=255, force=255)
         # time.sleep(1)
+
+    @property
+    def has_gripper(self) -> bool:
+        return self.gripper_type != "none"
+
+    @staticmethod
+    def _validate_reset_joint_positions(reset_joint_positions) -> np.ndarray:
+        joints = np.asarray(reset_joint_positions, dtype=float)
+        if joints.shape != (7,) or not np.all(np.isfinite(joints)):
+            raise ValueError(
+                "reset_joint_positions must contain seven finite joint angles"
+            )
+        return joints
 
     def wait_until_ready(self, timeout_seconds: float = 10.0) -> None:
         """Wait for the first arm and Franka-gripper state packets."""
@@ -164,6 +205,9 @@ class PandaRobot(Robot):
         print("restarting the robot interface")
 
         target_joints = np.asarray(self.reset_joint_positions, dtype=float)
+        # Deoxys always expects an eighth placeholder scalar for joint
+        # controllers. FrankaInterface(has_gripper=False) prevents that value
+        # from being forwarded to gripper hardware.
         action = np.concatenate((target_joints, [-1.0]))
 
         assert (
@@ -281,6 +325,10 @@ class PandaRobot(Robot):
             # TODO: 0 is fully open, 1 is fully closed. This is to conform to the DROID convention
             # TODO: maybe change to different variables, one for gripper position and 1 to show absolute width
             gripper_pos = self.gripper_interface.get_gripper_act()
+        elif self.gripper_type == "none":
+            # Keep the existing observation schema stable. Metadata marks this
+            # placeholder as invalid when no physical gripper is configured.
+            gripper_pos = 0.0
 
         return np.array(gripper_pos)
 
@@ -320,6 +368,15 @@ class PandaRobot(Robot):
             #         action=action,
             #         controller_cfg=self.controller_cfg
             #     )
+            if self.gripper_type == "none":
+                control_action = np.asarray(action, dtype=float).copy()
+                control_action[-1] = -1.0
+                self._send_control(
+                    self.controller_type,
+                    control_action,
+                    self.controller_cfg,
+                )
+                return (control_action,)
             if action[-1] < 0.01:  # ~0
                 action = np.array(list(action[:-1]) + [-1.0])
             else:
@@ -340,7 +397,7 @@ class PandaRobot(Robot):
             # Assume action is always an absolute pose
             target_pos = action[0:3]
             target_quat = np.array(action[3:-1])
-            gripper_act = action[-1]
+            gripper_act = -1.0 if not self.has_gripper else action[-1]
 
             quat_diff = transform_utils.quat_distance(target_quat, current_quat)
             axis_angle_diff = self._quat_to_shortest_axis_angle(quat_diff).tolist()
@@ -358,7 +415,6 @@ class PandaRobot(Robot):
                 target_axis_angle = self._quat_to_shortest_axis_angle(
                     target_quat
                 ).tolist()
-                gripper_act = action[-1]
                 action = np.concatenate(
                     (
                         np.asarray(target_pos, dtype=float),
@@ -386,6 +442,15 @@ class PandaRobot(Robot):
                 )
                 robotiq_grasp_act = 2 * gripper_act + 1  # [-1,1]
                 self.gripper_interface.grasp(robotiq_grasp_act)
+            elif self.gripper_type == "none":
+                # Deoxys's OSC API requires a seventh scalar, even when its
+                # has_gripper flag is false. It remains an unused placeholder:
+                # FrankaInterface will not issue a physical gripper command.
+                self._send_control(
+                    self.controller_type,
+                    np.asarray(action, dtype=float),
+                    self.controller_cfg,
+                )
             else:
                 raise NotImplementedError
 

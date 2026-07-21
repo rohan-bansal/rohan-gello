@@ -4,6 +4,7 @@ import datetime
 import sys
 import time
 from dataclasses import dataclass
+from enum import Enum
 from pathlib import Path
 from typing import Optional, Tuple
 
@@ -43,13 +44,28 @@ def close_all(objects):
     return errors
 
 
+class ResetPosition(str, Enum):
+    window = "window"
+    aisle = "aisle"
+
+
+RESET_JOINT_POSITIONS = {
+    ResetPosition.window: PandaRobot.WINDOW_ROBOT_RESET_JOINT_POSITIONS,
+    ResetPosition.aisle: PandaRobot.AISLE_ROBOT_RESET_JOINT_POSITIONS,
+}
+
+
 @dataclass
 class Args:
     hz: int = 30
 
+    reset_position: ResetPosition = ResetPosition.window
+    disable_gripper: bool = False
+
     quest_translation_gain: float = 1.1
     quest_orientation_gain: float = 1.1
     quest_headset_yaw_degrees: float = 0.0
+    quest_use_left_controller: bool = False
     gripper_close_percentage: float = 0.2
 
     # RealSense setup matching psi_franka_teleop's black_gello configuration.
@@ -176,6 +192,9 @@ def _create_quest_agent(args: Args, robot_client):
         orientation_gain=args.quest_orientation_gain,
         headset_yaw_degrees=args.quest_headset_yaw_degrees,
         gripper_close_percentage=args.gripper_close_percentage,
+        controller_side=(
+            "left" if args.quest_use_left_controller else "right"
+        ),
     )
 
 
@@ -227,7 +246,13 @@ def main(args: Args):
         cameras = _create_cameras(args)
         tactile_reader = _create_tactile_reader(args)
 
-        robot_client = PandaRobot("OSC_POSE", gripper_type="franka")
+        robot_client = PandaRobot(
+            "OSC_POSE",
+            gripper_type="none" if args.disable_gripper else "franka",
+            reset_joint_positions=RESET_JOINT_POSITIONS[args.reset_position],
+        )
+        if args.disable_gripper:
+            print("No-gripper mode: Quest trigger input will be ignored")
 
         agent = _create_quest_agent(args, robot_client)
 
@@ -281,12 +306,18 @@ def main(args: Args):
                 "teleop_loop_target_hz": args.hz,
                 "recorder_row_policy": "one_row_per_completed_control_command",
                 "controller_type": "OSC_POSE",
+                "quest_controller_side": (
+                    "left" if args.quest_use_left_controller else "right"
+                ),
                 "use_depth_obs": True,
                 "state_freq": 100.0,
                 "control_timeout": 1.0,
-                "has_gripper": True,
+                "has_gripper": robot_client.has_gripper,
                 "gripper_type": robot_client.gripper_type,
+                "gripper_position_valid": robot_client.has_gripper,
+                "logical_gripper_command_used": robot_client.has_gripper,
                 "gripper_close_percentage": args.gripper_close_percentage,
+                "reset_position": args.reset_position.value,
                 "reset_joint_positions": env.robot().reset_joint_positions,
                 "tactile_enabled": args.enable_tactile,
                 "tactile_sensor_metadata": env.tactile_metadata(),
@@ -361,10 +392,12 @@ def main(args: Args):
             controller_state = agent.get_controller_state()
             if controller_state is None:
                 continue
-            action = (
-                controller_state["target_pose"]
-                + controller_state["gripper_act"]
+            gripper_act = (
+                controller_state["gripper_act"]
+                if robot_client.has_gripper
+                else [-1.0]
             )
+            action = controller_state["target_pose"] + gripper_act
 
             if not args.save_zarr:
                 obs, _ = env.step(action)
