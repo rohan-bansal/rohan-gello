@@ -1237,15 +1237,11 @@ void ovrVrInputStandard::RenderRunningFrame(
 
         const Posef& handPose = trDevice.GetHandPose();
 
-        const Posef &headPose = trDevice.GetHeadPose();
         const Matrix4f matDeviceModel = trDevice.GetModelMatrix(handPose);
+        // Tracking/world space (vrapi origin), not headset-relative. A still
+        // controller must not move when the operator turns their head.
         const OVR::Matrix4f handPoseMatrix = OVR::Matrix4f(handPose);
-        const OVR::Matrix4f headPoseMatrix = OVR::Matrix4f(headPose);
-        OVR::Matrix4f handPoseMatrixHeadCoord(Matrix4f::NoInit);
-        OVR::Matrix4f::Multiply(&handPoseMatrixHeadCoord,
-                                headPoseMatrix.Inverted(), handPoseMatrix);
-        handPoseTransformations.push_back(
-            std::make_pair(side, handPoseMatrixHeadCoord));
+        handPoseTransformations.push_back(std::make_pair(side, handPoseMatrix));
         TransformMatrices[axisSurfaces++] = handPoseMatrix;
         TransformMatrices[axisSurfaces++] = matDeviceModel;
         TransformMatrices[axisSurfaces++] = trDevice.GetPointerMatrix();
